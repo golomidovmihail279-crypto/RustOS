@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 const BOOT_MARKER: &str = "RUSTOS_READY";
 const KEYBOARD_MARKER: &str = "Keyboard: PS/2 IRQ enabled";
+const FRAME_MAP_MARKER: &str = "RUSTOS_FRAME_MAP_READY";
 const TIMER_MARKER: &str = "RUSTOS_TIMER_READY";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
     let started = Instant::now();
     let mut kernel_ready = false;
     let mut keyboard_ready = false;
+    let mut frame_map_ready = false;
     let mut timer_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
@@ -69,6 +71,9 @@ fn main() -> ExitCode {
                 }
                 if line.contains(KEYBOARD_MARKER) {
                     keyboard_ready = true;
+                }
+                if line.contains(FRAME_MAP_MARKER) {
+                    frame_map_ready = true;
                 }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
@@ -96,15 +101,16 @@ fn main() -> ExitCode {
     let _ = child.wait();
     let _ = reader.join();
 
-    if kernel_ready && keyboard_ready && timer_ready {
-        println!("RustOS QEMU boot, keyboard-controller, and PIT interrupt test: PASSED");
+    if kernel_ready && keyboard_ready && frame_map_ready && timer_ready {
+        println!("RustOS QEMU boot, keyboard, physical frame map, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, timer IRQ: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, frame map: {}, timer IRQ: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
+            frame_map_ready,
             timer_ready
         );
         ExitCode::FAILURE

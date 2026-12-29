@@ -1,0 +1,9 @@
+[package]
+name = "rustos-memory-core"
+version = "0.1.0"
+edition = "2024"
+description = "A bounded no_std physical frame allocator core for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"

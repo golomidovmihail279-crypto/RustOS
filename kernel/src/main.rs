@@ -16,6 +16,7 @@ use bootloader_api::{entry_point, BootInfo};
 use core::alloc::Layout;
 use core::fmt::Write;
 use core::panic::PanicInfo;
+use rustos_memory_core::{FrameAllocator, MemoryRegion as RustOsMemoryRegion};
 use uart_16550::backend::PioBackend;
 use uart_16550::{Config, Uart16550Tty};
 
@@ -35,6 +36,23 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         .fold(0_u64, |total, region| {
             total.saturating_add(region.end.saturating_sub(region.start))
         });
+
+    let physical_regions = boot_info
+        .memory_regions
+        .iter()
+        .map(|region| {
+            if region.kind == MemoryRegionKind::Usable {
+                RustOsMemoryRegion::usable(region.start, region.end)
+            } else {
+                RustOsMemoryRegion::reserved(region.start, region.end)
+            }
+        })
+        .collect::<alloc::vec::Vec<_>>();
+
+    // This validates the bootloader map and counts complete allocatable frames.
+    // Page-table integration and frame reclamation are separate milestones.
+    let physical_frame_count = FrameAllocator::new(&physical_regions)
+        .map(|allocator| allocator.available_frame_count());
 
     // Exercise the bootstrap heap with a small allocation.
     let heap_probe = alloc::vec![0x52_u8, 0x75, 0x73, 0x74];
@@ -65,6 +83,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             "Usable memory reported by bootloader: {} MiB",
             usable_memory_bytes / (1024 * 1024)
         );
+        match physical_frame_count {
+            Ok(count) => {
+                let _ = writeln!(output, "Physical frame map: {count} available 4KiB frames");
+                let _ = writeln!(output, "RUSTOS_FRAME_MAP_READY frames={count}");
+            }
+            Err(_) => {
+                let _ = writeln!(output, "Physical frame map: invalid memory map");
+            }
+        }
         let _ = writeln!(
             output,
             "Bootstrap heap: {} / 262144 bytes (probe: {})",

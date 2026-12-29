@@ -22,7 +22,8 @@ RustOS is an experimental operating system with all first-party system and appli
 ## Milestone 1 — Basic hardware
 
 - [ ] Validate framebuffer output in QEMU and on X51RL
-- [ ] Physical memory manager
+- [x] Tested 4-KiB physical frame allocator core and boot memory-map validation
+- [ ] Connect physical frame allocation to page-table mapping, zeroing, and reclamation
 - [x] Basic interrupt descriptor table and common exception handlers
 - [x] PIT timer at 100 Hz on the legacy 8259 PIC
 - [x] PS/2 keyboard IRQ input with a bounded lock-free scancode queue
