@@ -1,0 +1,28 @@
+# RustOS architecture
+
+## Target machine
+
+The first target is the ASUS X51RL, a Legacy BIOS-era x86 laptop. The CPU family is reported as Intel Core 2 Duo, but the exact SKU and installed RAM have not yet been confirmed. RustOS targets x86_64 and must be tested against the actual machine before installation.
+
+## Rust-only project rule
+
+All RustOS-owned system and application logic is written in Rust. The project will not embed Chromium, WebKit, Gecko, LibreOffice, or another large non-Rust application as a shortcut.
+
+Build tools and firmware remain external requirements: Rust compiler/linker tooling, QEMU for tests, laptop firmware, and device firmware are not part of RustOS application code. Hardware protocols and formats will be implemented in Rust where practical.
+
+## Layers
+
+1. **Boot:** Legacy BIOS boot image using the Rust bootloader project.
+2. **Kernel:** no_std x86_64 kernel, memory management, interrupts, scheduler, and driver interfaces.
+3. **Hardware:** PCI enumeration, framebuffer, keyboard, storage, network, audio, ACPI, and power management.
+4. **System services:** filesystem, networking, time, process isolation, IPC, and application loading.
+5. **Desktop:** software-rendered window manager, input handling, settings, file manager, and terminal.
+6. **Applications:** Rust browser and Rust office suite.
+
+## Resource policy
+
+The hardware is old and the RAM capacity is unknown. The first UI and browser renderer will use software rendering. GPU acceleration is optional, not required. The system should stay usable with little RAM and must avoid starting a browser background process until the user opens it.
+
+## Safety and compatibility
+
+The bootable USB will be tested without formatting or installing over the existing Linux Mint system. Disk installation is a separate milestone and must not be offered until storage detection, filesystem support, and a recovery path are tested.
