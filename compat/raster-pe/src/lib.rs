@@ -681,17 +681,18 @@ fn export_target<'a>(
         let forwarder_region = image.rva_to_file_slice(file, function_rva)?;
         let max_length = usize::try_from(export_end - function_rva)
             .map_err(|_| PeError::InvalidExportTable)?;
-        let forwarder_region = forwarder_region
-            .get(..max_length.min(MAX_FORWARDER_BYTES + 1))
-            .ok_or(PeError::InvalidExportTable)?;
         let forwarder_end = forwarder_region
             .iter()
+            .take(max_length.min(MAX_FORWARDER_BYTES + 1))
             .position(|byte| *byte == 0)
             .ok_or(PeError::InvalidExportTable)?;
         if forwarder_end == 0 {
             return Err(PeError::InvalidExportTable);
         }
-        Ok(PeExportTarget::Forwarder(&forwarder_region[..forwarder_end]))
+        let forwarder = forwarder_region
+            .get(..forwarder_end)
+            .ok_or(PeError::InvalidExportTable)?;
+        Ok(PeExportTarget::Forwarder(forwarder))
     } else {
         image.rva_to_file_slice(file, function_rva)?;
         Ok(PeExportTarget::Address(function_rva))
@@ -1121,6 +1122,26 @@ mod tests {
     }
 
     #[test]
+    fn reads_multiple_export_names_for_the_same_ordinal() {
+        let mut file = pe_with_exports();
+        put_u32(&mut file, 0x218, 2);
+        put_u32(&mut file, 0x244, 0x1060);
+        put_u32(&mut file, 0x248, 0x1068);
+        put_u16(&mut file, 0x24C, 0);
+        put_u16(&mut file, 0x24E, 0);
+        file[0x268..0x272].copy_from_slice(b"RustAlias\\0");
+
+        let image = parse_pe(&file).unwrap();
+        let exports = image.export_symbols(&file).unwrap();
+
+        assert_eq!(exports.len(), 2);
+        assert_eq!(exports[0].ordinal, 5);
+        assert_eq!(exports[1].ordinal, 5);
+        assert_eq!(exports[0].name, Some(&b"RustFn"[..]));
+        assert_eq!(exports[1].name, Some(&b"RustAlias"[..]));
+    }
+
+    #[test]
     fn reads_forwarded_exports() {
         let file = pe_with_forwarded_exports();
         let image = parse_pe(&file).unwrap();
@@ -1248,7 +1269,7 @@ mod tests {
     #[test]
     fn rejects_a_relocation_target_outside_the_image() {
         let mut file = pe_with_relocations();
-        put_u16(&mut file, 0x208, 0x3FFF);
+        put_u32(&mut file, 0x200, 0x2000);
         let image = parse_pe(&file).unwrap();
 
         assert_eq!(
