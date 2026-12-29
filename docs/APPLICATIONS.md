@@ -19,7 +19,13 @@ The first useful release will display local HTML and simple text pages. Full mod
 
 ## Office suite
 
-Implemented foundation: a no_std Rust document model in apps/office-core, with paragraph/heading blocks and safe UTF-8 text insertion/removal operations. It has unit tests, but no visual editor or file-format support yet.
+Implemented foundations:
+- A no_std Rust document model with a versioned native RUSTDOC binary format.
+- A no_std spreadsheet workbook model with bounded cell storage and CSV import/export.
+
+The word processor and spreadsheet currently have core libraries only; there is no visual editor, formula engine, or XLSX/ODT support yet.
+
+The document core is a no_std Rust model in apps/office-core, with paragraph/heading blocks and safe UTF-8 text insertion/removal operations. It has unit tests, but no visual editor or file-format support yet.
 
 The suite will be developed as separate Rust applications sharing a document model and UI toolkit:
 
