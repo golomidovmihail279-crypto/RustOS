@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+#![feature(alloc_error_handler)]
 
 extern crate alloc;
 
@@ -10,6 +11,7 @@ mod pci;
 use bootloader_api::info::MemoryRegionKind;
 use bootloader_api::{entry_point, BootInfo};
 use core::fmt::Write;
+use core::alloc::Layout;
 use core::panic::PanicInfo;
 use uart_16550::backend::PioBackend;
 use uart_16550::{Config, Uart16550Tty};
@@ -95,4 +97,10 @@ fn panic(info: &PanicInfo) -> ! {
     loop {
         x86_64::instructions::hlt();
     }
+}
+
+
+#[alloc_error_handler]
+fn allocation_error(layout: Layout) -> ! {
+    panic!("RustOS heap exhausted while allocating {} bytes", layout.size());
 }
