@@ -1008,6 +1008,74 @@ mod tests {
         file
     }
 
+    fn pe_with_exports() -> alloc::vec::Vec<u8> {
+        let mut file = valid_x64_pe();
+
+        put_u32(&mut file, OPTIONAL_OFFSET + 112, 0x1000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 4, 0x100);
+
+        // IMAGE_EXPORT_DIRECTORY at RVA 0x1000.
+        put_u32(&mut file, 0x210, 5);
+        put_u32(&mut file, 0x214, 1);
+        put_u32(&mut file, 0x218, 1);
+        put_u32(&mut file, 0x21C, 0x1040);
+        put_u32(&mut file, 0x220, 0x1044);
+        put_u32(&mut file, 0x224, 0x1048);
+
+        put_u32(&mut file, 0x240, 0x1180);
+        put_u32(&mut file, 0x244, 0x1060);
+        put_u16(&mut file, 0x248, 0);
+        file[0x260..0x267].copy_from_slice(b"RustFn\\0");
+        file
+    }
+
+    fn pe_with_forwarded_exports() -> alloc::vec::Vec<u8> {
+        let mut file = pe_with_exports();
+        put_u32(&mut file, 0x240, 0x1080);
+        file[0x280..0x28E].copy_from_slice(b"KERNEL32.Beep\\0");
+        file
+    }
+
+    fn pe_with_ordinal_only_exports() -> alloc::vec::Vec<u8> {
+        let mut file = pe_with_exports();
+        put_u32(&mut file, 0x210, 7);
+        put_u32(&mut file, 0x218, 0);
+        put_u32(&mut file, 0x220, 0);
+        put_u32(&mut file, 0x224, 0);
+        file
+    }
+
+    fn pe32_with_exports() -> alloc::vec::Vec<u8> {
+        let mut file = pe_with_exports();
+        let section_header = file[SECTION_OFFSET..SECTION_OFFSET + 40].to_vec();
+        file[SECTION32_OFFSET..SECTION32_OFFSET + 40].copy_from_slice(&section_header);
+
+        put_u16(&mut file, PE_OFFSET + 4, 0x014C);
+        put_u16(&mut file, PE_OFFSET + 4 + 16, 0xE0);
+        put_u16(&mut file, OPTIONAL_OFFSET, 0x010B);
+        put_u32(&mut file, OPTIONAL_OFFSET + 28, 0x0040_0000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 92, 16);
+
+        // PE32 data directories start at Optional Header offset 96.
+        put_u32(&mut file, OPTIONAL_OFFSET + 96, 0x1000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 96 + 4, 0x100);
+        file
+    }
+
+    fn pe_with_relocations() -> alloc::vec::Vec<u8> {
+        let mut file = valid_x64_pe();
+
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 5 * 8, 0x1000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 5 * 8 + 4, 12);
+
+        // One IMAGE_BASE_RELOCATION block with HIGHLOW and DIR64 entries.
+        put_u32(&mut file, 0x200, 0x1000);
+        put_u32(&mut file, 0x204, 12);
+        put_u16(&mut file, 0x208, 0x3001);
+        put_u16(&mut file, 0x20A, 0xA010);
+        file
+    }
+
     fn valid_x64_pe() -> alloc::vec::Vec<u8> {
         let mut bytes = alloc::vec![0_u8; 0x400];
 
@@ -1038,6 +1106,163 @@ mod tests {
         put_u32(&mut bytes, SECTION_OFFSET + 36, 0x6000_0020);
 
         bytes
+    }
+
+    #[test]
+    fn reads_named_exports_and_ordinals() {
+        let file = pe_with_exports();
+        let image = parse_pe(&file).unwrap();
+        let exports = image.export_symbols(&file).unwrap();
+
+        assert_eq!(exports.len(), 1);
+        assert_eq!(exports[0].ordinal, 5);
+        assert_eq!(exports[0].name, Some(&b"RustFn"[..]));
+        assert_eq!(exports[0].target, super::PeExportTarget::Address(0x1180));
+    }
+
+    #[test]
+    fn reads_forwarded_exports() {
+        let file = pe_with_forwarded_exports();
+        let image = parse_pe(&file).unwrap();
+        let exports = image.export_symbols(&file).unwrap();
+
+        assert_eq!(
+            exports[0].target,
+            super::PeExportTarget::Forwarder(&b"KERNEL32.Beep"[..])
+        );
+    }
+
+    #[test]
+    fn reads_ordinal_only_exports() {
+        let file = pe_with_ordinal_only_exports();
+        let image = parse_pe(&file).unwrap();
+        let exports = image.export_symbols(&file).unwrap();
+
+        assert_eq!(exports.len(), 1);
+        assert_eq!(exports[0].ordinal, 7);
+        assert_eq!(exports[0].name, None);
+        assert_eq!(exports[0].target, super::PeExportTarget::Address(0x1180));
+    }
+
+    #[test]
+    fn reads_pe32_exports() {
+        let file = pe32_with_exports();
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(image.architecture, PeArchitecture::X86);
+        assert_eq!(image.export_symbols(&file).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejects_export_name_ordinals_outside_the_function_table() {
+        let mut file = pe_with_exports();
+        put_u16(&mut file, 0x248, 1);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.export_symbols(&file),
+            Err(PeError::InvalidExportTable)
+        );
+    }
+
+    #[test]
+    fn rejects_an_export_name_without_a_bounded_terminator() {
+        let mut file = pe_with_exports();
+        file[0x260..0x400].fill(b'A');
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.export_symbols(&file),
+            Err(PeError::InvalidExportTable)
+        );
+    }
+
+    #[test]
+    fn returns_empty_exports_when_the_directory_is_absent() {
+        let file = valid_x64_pe();
+        let image = parse_pe(&file).unwrap();
+
+        assert!(image.export_symbols(&file).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reads_base_relocation_entries() {
+        let file = pe_with_relocations();
+        let image = parse_pe(&file).unwrap();
+        let relocations = image.base_relocations(&file).unwrap();
+
+        assert_eq!(relocations.len(), 2);
+        assert_eq!(
+            relocations[0],
+            super::PeBaseRelocation {
+                page_rva: 0x1000,
+                target_rva: 0x1001,
+                relocation_type: 3,
+            }
+        );
+        assert_eq!(
+            relocations[1],
+            super::PeBaseRelocation {
+                page_rva: 0x1000,
+                target_rva: 0x1010,
+                relocation_type: 10,
+            }
+        );
+    }
+
+    #[test]
+    fn skips_absolute_relocation_padding_entries() {
+        let mut file = pe_with_relocations();
+        put_u16(&mut file, 0x208, 0);
+        let image = parse_pe(&file).unwrap();
+        let relocations = image.base_relocations(&file).unwrap();
+
+        assert_eq!(relocations.len(), 1);
+        assert_eq!(relocations[0].relocation_type, 10);
+    }
+
+    #[test]
+    fn rejects_a_relocation_block_with_an_invalid_size() {
+        let mut file = pe_with_relocations();
+        put_u32(&mut file, 0x204, 6);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.base_relocations(&file),
+            Err(PeError::InvalidRelocationTable)
+        );
+    }
+
+    #[test]
+    fn rejects_a_relocation_table_that_exceeds_its_directory() {
+        let mut file = pe_with_relocations();
+        put_u32(&mut file, 0x204, 16);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.base_relocations(&file),
+            Err(PeError::InvalidRelocationTable)
+        );
+    }
+
+    #[test]
+    fn rejects_a_relocation_target_outside_the_image() {
+        let mut file = pe_with_relocations();
+        put_u16(&mut file, 0x208, 0x3FFF);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.base_relocations(&file),
+            Err(PeError::InvalidRelocationTable)
+        );
+    }
+
+    #[test]
+    fn returns_empty_relocations_when_the_directory_is_absent() {
+        let file = valid_x64_pe();
+        let image = parse_pe(&file).unwrap();
+
+        assert!(image.base_relocations(&file).unwrap().is_empty());
     }
 
     #[test]
