@@ -22,7 +22,7 @@ entry_point!(kernel_main);
 /// Serial output is optional on physical laptops. A missing COM1 port must
 /// never prevent the operating system from reaching its boot loop.
 fn serial() -> Option<Uart16550Tty<PioBackend>> {
-    unsafe { Uart16550Tty::new_port(0x3F8, Config::default()) }
+    unsafe { Uart16550Tty::new_port(0x3F8, Config::default()) }.ok()
 }
 
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
