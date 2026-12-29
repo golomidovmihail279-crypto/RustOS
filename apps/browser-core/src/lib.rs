@@ -474,10 +474,10 @@ fn append_text(nodes: &[DomNode<'_>], output: &mut alloc::string::String) {
     }
 }
 
-fn find_element<'a>(
-    nodes: &'a [DomNode<'a>],
+fn find_element<'nodes, 'source>(
+    nodes: &'nodes [DomNode<'source>],
     wanted: &str,
-) -> Option<&'a Element<'a>> {
+) -> Option<&'nodes Element<'source>> {
     for node in nodes {
         if let DomNode::Element(element) = node {
             if element.name.eq_ignore_ascii_case(wanted) {
