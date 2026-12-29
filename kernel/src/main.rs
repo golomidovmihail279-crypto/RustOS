@@ -10,9 +10,11 @@ mod interrupts;
 mod keyboard;
 mod memory;
 mod pci;
+mod paging;
 
 use bootloader_api::info::MemoryRegionKind;
-use bootloader_api::{entry_point, BootInfo};
+use bootloader_api::config::Mapping;
+use bootloader_api::{entry_point, BootInfo, BootloaderConfig};
 use core::alloc::Layout;
 use core::fmt::Write;
 use core::panic::PanicInfo;
@@ -20,7 +22,13 @@ use rustos_memory_core::{FrameAllocator, MemoryRegion as RustOsMemoryRegion};
 use uart_16550::backend::PioBackend;
 use uart_16550::{Config, Uart16550Tty};
 
-entry_point!(kernel_main);
+static BOOTLOADER_CONFIG: BootloaderConfig = {
+    let mut config = BootloaderConfig::new_default();
+    config.mappings.physical_memory = Some(Mapping::Dynamic);
+    config
+};
+
+entry_point!(kernel_main, config = &BOOTLOADER_CONFIG);
 
 /// Serial output is optional on physical laptops. A missing COM1 port must
 /// never prevent the operating system from reaching its boot loop.
@@ -51,8 +59,18 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // This validates the bootloader map and counts complete allocatable frames.
     // Page-table integration and frame reclamation are separate milestones.
-    let physical_frame_count = FrameAllocator::new(&physical_regions)
+    let mut physical_allocator = FrameAllocator::new(&physical_regions).ok();
+    let physical_frame_count = physical_allocator
+        .as_ref()
         .map(|allocator| allocator.available_frame_count());
+
+    let paging_ready = match (
+        boot_info.physical_memory_offset.into_option(),
+        physical_allocator.as_mut(),
+    ) {
+        (Some(offset), Some(allocator)) => paging::initialize(offset, allocator).is_ok(),
+        _ => false,
+    };
 
     // Exercise the bootstrap heap with a small allocation.
     let heap_probe = alloc::vec![0x52_u8, 0x75, 0x73, 0x74];
@@ -84,13 +102,17 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             usable_memory_bytes / (1024 * 1024)
         );
         match physical_frame_count {
-            Ok(count) => {
+            Some(count) => {
                 let _ = writeln!(output, "Physical frame map: {count} available 4KiB frames");
                 let _ = writeln!(output, "RUSTOS_FRAME_MAP_READY frames={count}");
             }
-            Err(_) => {
+            None => {
                 let _ = writeln!(output, "Physical frame map: invalid memory map");
             }
+        }
+        let _ = writeln!(output, "Paging self-test: {}", if paging_ready { "passed" } else { "failed" });
+        if paging_ready {
+            let _ = writeln!(output, "RUSTOS_PAGING_READY");
         }
         let _ = writeln!(
             output,

@@ -1,0 +1,114 @@
+use rustos_memory_core::FrameAllocator as RustOsFrameAllocator;
+use x86_64::registers::control::Cr3;
+use x86_64::structures::paging::{
+    FrameAllocator as PagingFrameAllocator, Mapper, OffsetPageTable, Page, PageTable,
+    PageTableFlags, PhysFrame, Size4KiB, Translate,
+};
+use x86_64::{PhysAddr, VirtAddr};
+
+const PROBE_VIRTUAL_ADDRESS: u64 = 0x0000_4000_0000_0000;
+const PROBE_VALUE: u64 = 0x5255_5354_4F53_5047;
+
+/// Failures reported by the early paging self-test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PagingError {
+    PhysicalMemoryMapUnavailable,
+    ProbeAddressAlreadyMapped,
+    PhysicalFrameUnavailable,
+    InvalidPhysicalFrame,
+    PageMappingFailed,
+    PageTranslationFailed,
+    PageReadWriteFailed,
+}
+
+/// Adapts the validated RustOS physical-frame source to x86_64's mapper API.
+struct FrameAdapter<'a, 'b> {
+    inner: &'a mut RustOsFrameAllocator<'b>,
+}
+
+// SAFETY: RustOS's allocator monotonically returns unique frames from memory
+// regions marked usable by the bootloader. It never returns a frame twice.
+unsafe impl PagingFrameAllocator<Size4KiB> for FrameAdapter<'_, '_> {
+    fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
+        let frame = self.inner.allocate()?;
+        PhysFrame::from_start_address(PhysAddr::new(frame.start_address())).ok()
+    }
+}
+
+/// Creates the active page-table mapper and tests one dedicated kernel mapping.
+///
+/// The bootloader must have configured a complete physical-memory mapping.
+/// The probe virtual address is deliberately fixed in the lower canonical
+/// half and checked for an existing mapping before it is changed. Its frame
+/// comes from the bootloader's usable-memory map and is never handed out twice.
+pub fn initialize(
+    physical_memory_offset: u64,
+    frame_allocator: &mut RustOsFrameAllocator<'_>,
+) -> Result<(), PagingError> {
+    let physical_offset = VirtAddr::new(physical_memory_offset);
+
+    let (level_4_frame, _) = Cr3::read();
+    let level_4_virtual_address =
+        physical_offset + level_4_frame.start_address().as_u64();
+
+    // SAFETY: the bootloader maps the complete physical address space at the
+    // configured offset, and CR3 contains the active level-4 table frame.
+    let level_4_table =
+        unsafe { &mut *level_4_virtual_address.as_mut_ptr::<PageTable>() };
+
+    // SAFETY: the pointer above names the active level-4 table and the offset
+    // is the exact physical-memory offset provided by the bootloader.
+    let mut mapper = unsafe { OffsetPageTable::new(level_4_table, physical_offset) };
+
+    let probe_page = Page::<Size4KiB>::containing_address(VirtAddr::new(
+        PROBE_VIRTUAL_ADDRESS,
+    ));
+    if mapper.translate_addr(probe_page.start_address()).is_some() {
+        return Err(PagingError::ProbeAddressAlreadyMapped);
+    }
+
+    let target_frame = frame_allocator
+        .allocate()
+        .ok_or(PagingError::PhysicalFrameUnavailable)?;
+    let target_frame = PhysFrame::<Size4KiB>::from_start_address(PhysAddr::new(
+        target_frame.start_address(),
+    ))
+    .map_err(|_| PagingError::InvalidPhysicalFrame)?;
+
+    let mut adapter = FrameAdapter {
+        inner: frame_allocator,
+    };
+
+    // SAFETY: the probe virtual page was verified as unmapped, and both the
+    // target frame and any intermediate table frames are unique usable frames.
+    let flush = unsafe {
+        mapper.map_to(
+            probe_page,
+            target_frame,
+            PageTableFlags::PRESENT | PageTableFlags::WRITABLE,
+            &mut adapter,
+        )
+    }
+    .map_err(|_| PagingError::PageMappingFailed)?;
+
+    flush.flush();
+
+    let mapped_physical_address = mapper
+        .translate_addr(probe_page.start_address())
+        .ok_or(PagingError::PageTranslationFailed)?;
+    if mapped_physical_address != target_frame.start_address() {
+        return Err(PagingError::PageTranslationFailed);
+    }
+
+    // SAFETY: the page was newly mapped to an unused, uniquely allocated frame
+    // with PRESENT | WRITABLE permissions. Volatile access verifies the mapping.
+    unsafe {
+        let probe_pointer = probe_page.start_address().as_mut_ptr::<u64>();
+        probe_pointer.write_volatile(PROBE_VALUE);
+        if probe_pointer.read_volatile() != PROBE_VALUE {
+            return Err(PagingError::PageReadWriteFailed);
+        }
+    }
+
+    Ok(())
+}
