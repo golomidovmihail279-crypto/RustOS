@@ -380,3 +380,709 @@ mod tests {
         assert_eq!(workbook.sheet(1).unwrap().name(), "Second");
     }
 }
+
+
+/// Errors produced by the lightweight spreadsheet formula evaluator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormulaError {
+    Syntax,
+    InvalidReference,
+    NonNumericValue,
+    CircularReference,
+    DivisionByZero,
+    UnsupportedFunction,
+    RangeTooLarge,
+    EvaluationDepthExceeded,
+    NonFiniteResult,
+    NoValues,
+}
+
+const MAX_FORMULA_DEPTH: usize = 128;
+
+impl Sheet {
+    /// Evaluates a numeric cell or formula at a zero-based row and column.
+    ///
+    /// Formula references use normal spreadsheet coordinates, such as A1 and C4.
+    /// Supported functions: SUM, AVERAGE, COUNT, MIN, and MAX.
+    pub fn evaluate_cell(&self, row: usize, column: usize) -> Result<f64, FormulaError> {
+        let mut evaluation_stack = Vec::new();
+        self.evaluate_cell_inner(row, column, &mut evaluation_stack)
+    }
+
+    fn evaluate_cell_inner(
+        &self,
+        row: usize,
+        column: usize,
+        evaluation_stack: &mut Vec<(usize, usize)>,
+    ) -> Result<f64, FormulaError> {
+        if row >= MAX_ROWS || column >= MAX_COLUMNS {
+            return Err(FormulaError::InvalidReference);
+        }
+
+        let cell = self
+            .get(row, column)
+            .ok_or(FormulaError::InvalidReference)?;
+
+        match cell {
+            CellValue::Empty => Ok(0.0),
+            CellValue::Number(number) => {
+                if number.is_finite() {
+                    Ok(*number)
+                } else {
+                    Err(FormulaError::NonFiniteResult)
+                }
+            }
+            CellValue::Text(_) => Err(FormulaError::NonNumericValue),
+            CellValue::Formula(formula) => {
+                if evaluation_stack.contains(&(row, column)) {
+                    return Err(FormulaError::CircularReference);
+                }
+                if evaluation_stack.len() >= MAX_FORMULA_DEPTH {
+                    return Err(FormulaError::EvaluationDepthExceeded);
+                }
+
+                evaluation_stack.push((row, column));
+                let expression = formula.strip_prefix('=').unwrap_or(formula);
+                let result = {
+                    let mut parser = FormulaParser {
+                        input: expression.as_bytes(),
+                        position: 0,
+                        sheet: self,
+                        evaluation_stack,
+                        depth: 0,
+                    };
+                    parser.parse_complete()
+                };
+                evaluation_stack.pop();
+                result
+            }
+        }
+    }
+
+    fn read_numeric_cell(
+        &self,
+        row: usize,
+        column: usize,
+        evaluation_stack: &mut Vec<(usize, usize)>,
+    ) -> Result<Option<f64>, FormulaError> {
+        if row >= MAX_ROWS || column >= MAX_COLUMNS {
+            return Err(FormulaError::InvalidReference);
+        }
+
+        match self.get(row, column) {
+            None | Some(CellValue::Empty) | Some(CellValue::Text(_)) => Ok(None),
+            Some(CellValue::Number(number)) => {
+                if number.is_finite() {
+                    Ok(Some(*number))
+                } else {
+                    Err(FormulaError::NonFiniteResult)
+                }
+            }
+            Some(CellValue::Formula(_)) => self
+                .evaluate_cell_inner(row, column, evaluation_stack)
+                .map(Some),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FormulaValue {
+    Number(f64),
+    Range {
+        first_row: usize,
+        first_column: usize,
+        last_row: usize,
+        last_column: usize,
+    },
+}
+
+struct FormulaParser<'source, 'sheet> {
+    input: &'source [u8],
+    position: usize,
+    sheet: &'sheet Sheet,
+    evaluation_stack: &'sheet mut Vec<(usize, usize)>,
+    depth: usize,
+}
+
+impl FormulaParser<'_, '_> {
+    fn parse_complete(&mut self) -> Result<f64, FormulaError> {
+        let value = self.parse_expression()?;
+        self.skip_whitespace();
+
+        if self.position != self.input.len() {
+            return Err(FormulaError::Syntax);
+        }
+
+        match value {
+            FormulaValue::Number(number) => Ok(number),
+            FormulaValue::Range { .. } => Err(FormulaError::Syntax),
+        }
+    }
+
+    fn parse_expression(&mut self) -> Result<FormulaValue, FormulaError> {
+        let mut left = self.parse_term()?;
+
+        loop {
+            self.skip_whitespace();
+            let operator = match self.input.get(self.position) {
+                Some(b'+') => b'+',
+                Some(b'-') => b'-',
+                _ => break,
+            };
+            self.position += 1;
+
+            let right = self.parse_term()?;
+            let left_number = formula_scalar(left)?;
+            let right_number = formula_scalar(right)?;
+            let result = if operator == b'+' {
+                left_number + right_number
+            } else {
+                left_number - right_number
+            };
+
+            if !result.is_finite() {
+                return Err(FormulaError::NonFiniteResult);
+            }
+            left = FormulaValue::Number(result);
+        }
+
+        Ok(left)
+    }
+
+    fn parse_term(&mut self) -> Result<FormulaValue, FormulaError> {
+        let mut left = self.parse_unary()?;
+
+        loop {
+            self.skip_whitespace();
+            let operator = match self.input.get(self.position) {
+                Some(b'*') => b'*',
+                Some(b'/') => b'/',
+                _ => break,
+            };
+            self.position += 1;
+
+            let right = self.parse_unary()?;
+            let left_number = formula_scalar(left)?;
+            let right_number = formula_scalar(right)?;
+
+            if operator == b'/' && right_number == 0.0 {
+                return Err(FormulaError::DivisionByZero);
+            }
+
+            let result = if operator == b'*' {
+                left_number * right_number
+            } else {
+                left_number / right_number
+            };
+
+            if !result.is_finite() {
+                return Err(FormulaError::NonFiniteResult);
+            }
+            left = FormulaValue::Number(result);
+        }
+
+        Ok(left)
+    }
+
+    fn parse_unary(&mut self) -> Result<FormulaValue, FormulaError> {
+        self.skip_whitespace();
+        let mut negative = false;
+
+        loop {
+            match self.input.get(self.position) {
+                Some(b'+') => self.position += 1,
+                Some(b'-') => {
+                    negative = !negative;
+                    self.position += 1;
+                }
+                _ => break,
+            }
+            self.skip_whitespace();
+        }
+
+        let value = self.parse_primary()?;
+        if !negative {
+            return Ok(value);
+        }
+
+        match value {
+            FormulaValue::Number(number) => Ok(FormulaValue::Number(-number)),
+            FormulaValue::Range { .. } => Err(FormulaError::Syntax),
+        }
+    }
+
+    fn parse_primary(&mut self) -> Result<FormulaValue, FormulaError> {
+        self.skip_whitespace();
+
+        match self.input.get(self.position).copied() {
+            Some(b'(') => {
+                self.position += 1;
+                self.enter_depth()?;
+                let result = self.parse_expression();
+                self.leave_depth();
+
+                let value = result?;
+                self.expect(b')')?;
+                Ok(value)
+            }
+            Some(byte) if byte.is_ascii_digit() || byte == b'.' => {
+                self.parse_number().map(FormulaValue::Number)
+            }
+            Some(byte) if byte.is_ascii_alphabetic() => {
+                let identifier = self.parse_identifier()?;
+                self.skip_whitespace();
+
+                if self.input.get(self.position) == Some(&b'(') {
+                    self.position += 1;
+                    return self.parse_function(&identifier);
+                }
+
+                let (first_row, first_column) =
+                    parse_cell_reference(&identifier).ok_or(FormulaError::InvalidReference)?;
+
+                if self.consume(b':') {
+                    let end_identifier = self.parse_identifier()?;
+                    let (last_row, last_column) = parse_cell_reference(&end_identifier)
+                        .ok_or(FormulaError::InvalidReference)?;
+
+                    let top = first_row.min(last_row);
+                    let bottom = first_row.max(last_row);
+                    let left = first_column.min(last_column);
+                    let right = first_column.max(last_column);
+                    let height = bottom - top + 1;
+                    let width = right - left + 1;
+
+                    if height.saturating_mul(width) > MAX_CELLS {
+                        return Err(FormulaError::RangeTooLarge);
+                    }
+
+                    Ok(FormulaValue::Range {
+                        first_row: top,
+                        first_column: left,
+                        last_row: bottom,
+                        last_column: right,
+                    })
+                } else {
+                    let number = self
+                        .sheet
+                        .read_numeric_cell(
+                            first_row,
+                            first_column,
+                            self.evaluation_stack,
+                        )?
+                        .unwrap_or(0.0);
+                    Ok(FormulaValue::Number(number))
+                }
+            }
+            _ => Err(FormulaError::Syntax),
+        }
+    }
+
+    fn parse_function(&mut self, name: &str) -> Result<FormulaValue, FormulaError> {
+        self.enter_depth()?;
+        let result = self.parse_function_arguments(name);
+        self.leave_depth();
+        result.map(FormulaValue::Number)
+    }
+
+    fn parse_function_arguments(&mut self, name: &str) -> Result<f64, FormulaError> {
+        let mut arguments = Vec::new();
+
+        if self.consume(b')') {
+            return self.calculate_function(name, &arguments);
+        }
+
+        loop {
+            arguments.push(self.parse_expression()?);
+
+            if self.consume(b')') {
+                break;
+            }
+            self.expect(b',')?;
+        }
+
+        self.calculate_function(name, &arguments)
+    }
+
+    fn calculate_function(
+        &mut self,
+        name: &str,
+        arguments: &[FormulaValue],
+    ) -> Result<f64, FormulaError> {
+        if !["SUM", "AVERAGE", "COUNT", "MIN", "MAX"]
+            .iter()
+            .any(|supported| name.eq_ignore_ascii_case(supported))
+        {
+            return Err(FormulaError::UnsupportedFunction);
+        }
+
+        let mut sum = 0.0_f64;
+        let mut count = 0_usize;
+        let mut minimum: Option<f64> = None;
+        let mut maximum: Option<f64> = None;
+
+        for argument in arguments {
+            match *argument {
+                FormulaValue::Number(number) => {
+                    accumulate_formula_number(
+                        number,
+                        &mut sum,
+                        &mut count,
+                        &mut minimum,
+                        &mut maximum,
+                    )?;
+                }
+                FormulaValue::Range {
+                    first_row,
+                    first_column,
+                    last_row,
+                    last_column,
+                } => {
+                    for row in first_row..=last_row {
+                        for column in first_column..=last_column {
+                            if let Some(number) = self.sheet.read_numeric_cell(
+                                row,
+                                column,
+                                self.evaluation_stack,
+                            )? {
+                                accumulate_formula_number(
+                                    number,
+                                    &mut sum,
+                                    &mut count,
+                                    &mut minimum,
+                                    &mut maximum,
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if name.eq_ignore_ascii_case("SUM") {
+            Ok(sum)
+        } else if name.eq_ignore_ascii_case("COUNT") {
+            Ok(count as f64)
+        } else if name.eq_ignore_ascii_case("AVERAGE") && count > 0 {
+            Ok(sum / count as f64)
+        } else if name.eq_ignore_ascii_case("MIN") && count > 0 {
+            Ok(minimum.unwrap_or(0.0))
+        } else if name.eq_ignore_ascii_case("MAX") && count > 0 {
+            Ok(maximum.unwrap_or(0.0))
+        } else if name.eq_ignore_ascii_case("AVERAGE")
+            || name.eq_ignore_ascii_case("MIN")
+            || name.eq_ignore_ascii_case("MAX")
+        {
+            Err(FormulaError::NoValues)
+        } else {
+            Err(FormulaError::UnsupportedFunction)
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<f64, FormulaError> {
+        let start = self.position;
+        let mut digits = 0_usize;
+
+        while self
+            .input
+            .get(self.position)
+            .is_some_and(u8::is_ascii_digit)
+        {
+            self.position += 1;
+            digits += 1;
+        }
+
+        if self.input.get(self.position) == Some(&b'.') {
+            self.position += 1;
+            while self
+                .input
+                .get(self.position)
+                .is_some_and(u8::is_ascii_digit)
+            {
+                self.position += 1;
+                digits += 1;
+            }
+        }
+
+        if digits == 0 {
+            return Err(FormulaError::Syntax);
+        }
+
+        if matches!(self.input.get(self.position), Some(b'e' | b'E')) {
+            self.position += 1;
+
+            if matches!(self.input.get(self.position), Some(b'+' | b'-')) {
+                self.position += 1;
+            }
+
+            let exponent_start = self.position;
+            while self
+                .input
+                .get(self.position)
+                .is_some_and(u8::is_ascii_digit)
+            {
+                self.position += 1;
+            }
+
+            if exponent_start == self.position {
+                return Err(FormulaError::Syntax);
+            }
+        }
+
+        let source = core::str::from_utf8(&self.input[start..self.position])
+            .map_err(|_| FormulaError::Syntax)?;
+        let number = source.parse::<f64>().map_err(|_| FormulaError::Syntax)?;
+
+        if number.is_finite() {
+            Ok(number)
+        } else {
+            Err(FormulaError::NonFiniteResult)
+        }
+    }
+
+    fn parse_identifier(&mut self) -> Result<String, FormulaError> {
+        let start = self.position;
+
+        while self
+            .input
+            .get(self.position)
+            .is_some_and(u8::is_ascii_alphabetic)
+        {
+            self.position += 1;
+        }
+        while self
+            .input
+            .get(self.position)
+            .is_some_and(u8::is_ascii_digit)
+        {
+            self.position += 1;
+        }
+
+        if start == self.position {
+            return Err(FormulaError::Syntax);
+        }
+
+        let value = core::str::from_utf8(&self.input[start..self.position])
+            .map_err(|_| FormulaError::Syntax)?;
+        Ok(value.to_string())
+    }
+
+    fn enter_depth(&mut self) -> Result<(), FormulaError> {
+        if self.depth >= MAX_FORMULA_DEPTH {
+            return Err(FormulaError::EvaluationDepthExceeded);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn leave_depth(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn skip_whitespace(&mut self) {
+        while self
+            .input
+            .get(self.position)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            self.position += 1;
+        }
+    }
+
+    fn consume(&mut self, expected: u8) -> bool {
+        self.skip_whitespace();
+
+        if self.input.get(self.position) == Some(&expected) {
+            self.position += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, expected: u8) -> Result<(), FormulaError> {
+        if self.consume(expected) {
+            Ok(())
+        } else {
+            Err(FormulaError::Syntax)
+        }
+    }
+}
+
+fn formula_scalar(value: FormulaValue) -> Result<f64, FormulaError> {
+    match value {
+        FormulaValue::Number(number) => Ok(number),
+        FormulaValue::Range { .. } => Err(FormulaError::Syntax),
+    }
+}
+
+fn accumulate_formula_number(
+    number: f64,
+    sum: &mut f64,
+    count: &mut usize,
+    minimum: &mut Option<f64>,
+    maximum: &mut Option<f64>,
+) -> Result<(), FormulaError> {
+    if !number.is_finite() {
+        return Err(FormulaError::NonFiniteResult);
+    }
+
+    *sum += number;
+    if !sum.is_finite() {
+        return Err(FormulaError::NonFiniteResult);
+    }
+
+    *count = (*count).saturating_add(1);
+    *minimum = Some(match *minimum {
+        Some(current) => current.min(number),
+        None => number,
+    });
+    *maximum = Some(match *maximum {
+        Some(current) => current.max(number),
+        None => number,
+    });
+    Ok(())
+}
+
+fn parse_cell_reference(identifier: &str) -> Option<(usize, usize)> {
+    let bytes = identifier.as_bytes();
+    let letters_end = bytes.iter().take_while(|byte| byte.is_ascii_alphabetic()).count();
+
+    if letters_end == 0 || letters_end == bytes.len() {
+        return None;
+    }
+
+    let mut column = 0_usize;
+    for byte in &bytes[..letters_end] {
+        let letter = byte.to_ascii_uppercase();
+        let digit = usize::from(letter.checked_sub(b'A')?) + 1;
+        column = column.checked_mul(26)?.checked_add(digit)?;
+    }
+
+    let mut row = 0_usize;
+    for byte in &bytes[letters_end..] {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        row = row
+            .checked_mul(10)?
+            .checked_add(usize::from(*byte - b'0'))?;
+    }
+
+    if row == 0 || row > MAX_ROWS || column == 0 || column > MAX_COLUMNS {
+        return None;
+    }
+
+    Some((row - 1, column - 1))
+}
+
+#[cfg(test)]
+mod formula_tests {
+    use super::{CellValue, FormulaError, Sheet};
+
+    fn set_number(sheet: &mut Sheet, row: usize, column: usize, value: f64) {
+        sheet
+            .set(row, column, CellValue::Number(value))
+            .expect("valid test cell");
+    }
+
+    fn set_formula(sheet: &mut Sheet, row: usize, column: usize, formula: &str) {
+        sheet
+            .set(row, column, CellValue::Formula(formula.to_string()))
+            .expect("valid test cell");
+    }
+
+    #[test]
+    fn evaluates_arithmetic_with_normal_precedence() {
+        let mut sheet = Sheet::new("Math");
+        set_formula(&mut sheet, 0, 0, "=1+2*3");
+        set_formula(&mut sheet, 0, 1, "=(1+2)*3");
+        set_formula(&mut sheet, 0, 2, "=-2*3");
+
+        assert_eq!(sheet.evaluate_cell(0, 0), Ok(7.0));
+        assert_eq!(sheet.evaluate_cell(0, 1), Ok(9.0));
+        assert_eq!(sheet.evaluate_cell(0, 2), Ok(-6.0));
+    }
+
+    #[test]
+    fn evaluates_cell_references_and_nested_functions() {
+        let mut sheet = Sheet::new("References");
+        set_number(&mut sheet, 0, 0, 2.0);
+        set_number(&mut sheet, 1, 0, 3.0);
+        set_formula(&mut sheet, 0, 1, "=A1+A2*2");
+        set_formula(&mut sheet, 1, 1, "=SUM(A1:A2,MAX(A1,A2))");
+
+        assert_eq!(sheet.evaluate_cell(0, 1), Ok(8.0));
+        assert_eq!(sheet.evaluate_cell(1, 1), Ok(8.0));
+    }
+
+    #[test]
+    fn evaluates_range_functions_and_skips_text_cells() {
+        let mut sheet = Sheet::new("Functions");
+        set_number(&mut sheet, 0, 0, 2.0);
+        sheet
+            .set(1, 0, CellValue::Text("note".to_string()))
+            .expect("valid test cell");
+        set_number(&mut sheet, 2, 0, 6.0);
+        set_formula(&mut sheet, 0, 1, "=SUM(A1:A3)");
+        set_formula(&mut sheet, 1, 1, "=AVERAGE(A1:A3)");
+        set_formula(&mut sheet, 2, 1, "=COUNT(A1:A3)");
+        set_formula(&mut sheet, 3, 1, "=MIN(A1:A3)");
+        set_formula(&mut sheet, 4, 1, "=MAX(A1:A3)");
+
+        assert_eq!(sheet.evaluate_cell(0, 1), Ok(8.0));
+        assert_eq!(sheet.evaluate_cell(1, 1), Ok(4.0));
+        assert_eq!(sheet.evaluate_cell(2, 1), Ok(2.0));
+        assert_eq!(sheet.evaluate_cell(3, 1), Ok(2.0));
+        assert_eq!(sheet.evaluate_cell(4, 1), Ok(6.0));
+    }
+
+    #[test]
+    fn reports_division_by_zero_and_unknown_functions() {
+        let mut sheet = Sheet::new("Errors");
+        set_formula(&mut sheet, 0, 0, "=10/0");
+        set_formula(&mut sheet, 0, 1, "=NOT_A_FUNCTION(1)");
+
+        assert_eq!(
+            sheet.evaluate_cell(0, 0),
+            Err(FormulaError::DivisionByZero)
+        );
+        assert_eq!(
+            sheet.evaluate_cell(0, 1),
+            Err(FormulaError::UnsupportedFunction)
+        );
+    }
+
+    #[test]
+    fn detects_direct_and_indirect_circular_references() {
+        let mut sheet = Sheet::new("Cycles");
+        set_formula(&mut sheet, 0, 0, "=A1");
+        set_formula(&mut sheet, 0, 1, "=C1");
+        set_formula(&mut sheet, 0, 2, "=B1");
+
+        assert_eq!(
+            sheet.evaluate_cell(0, 0),
+            Err(FormulaError::CircularReference)
+        );
+        assert_eq!(
+            sheet.evaluate_cell(0, 1),
+            Err(FormulaError::CircularReference)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_and_out_of_bounds_references() {
+        let mut sheet = Sheet::new("Invalid");
+        set_formula(&mut sheet, 0, 0, "=A0+1");
+        set_formula(&mut sheet, 0, 1, "=XFE1");
+
+        assert_eq!(
+            sheet.evaluate_cell(0, 0),
+            Err(FormulaError::InvalidReference)
+        );
+        assert_eq!(
+            sheet.evaluate_cell(0, 1),
+            Err(FormulaError::InvalidReference)
+        );
+    }
+}

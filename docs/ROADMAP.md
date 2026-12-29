@@ -72,6 +72,7 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 
 - [x] Initial no_std document model and text-edit operations with unit tests
 - [x] Initial no_std spreadsheet workbook model and CSV import/export
+- [x] Basic Rust formula evaluator: arithmetic, A1 references, ranges, SUM/AVERAGE/COUNT/MIN/MAX, cycle detection
 - [ ] Shared document model and visual text editor
 - [ ] ODT/DOCX text document import/export
 - [ ] Spreadsheet and CSV support

@@ -11,18 +11,18 @@ mod pci;
 
 use bootloader_api::info::MemoryRegionKind;
 use bootloader_api::{entry_point, BootInfo};
-use core::fmt::Write;
 use core::alloc::Layout;
+use core::fmt::Write;
 use core::panic::PanicInfo;
 use uart_16550::backend::PioBackend;
 use uart_16550::{Config, Uart16550Tty};
 
 entry_point!(kernel_main);
 
-fn serial() -> Uart16550Tty<PioBackend> {
-    // COM1 is the conventional first PC serial port.
+/// Serial output is optional on physical laptops. A missing COM1 port must
+/// never prevent the operating system from reaching its boot loop.
+fn serial() -> Option<Uart16550Tty<PioBackend>> {
     unsafe { Uart16550Tty::new_port(0x3F8, Config::default()) }
-        .expect("failed to initialize COM1")
 }
 
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
@@ -47,48 +47,52 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     let mut uart = serial();
 
-    let _ = writeln!(uart);
-    let _ = writeln!(uart, "================================");
-    let _ = writeln!(uart, "             RustOS");
-    let _ = writeln!(uart, "================================");
-    let _ = writeln!(uart, "Kernel entered successfully.");
-    let _ = writeln!(uart, "Architecture: x86_64");
-    let _ = writeln!(uart, "Boot path: Legacy BIOS");
-    let _ = writeln!(
-        uart,
-        "Usable memory reported by bootloader: {} MiB",
-        usable_memory_bytes / (1024 * 1024)
-    );
-    let _ = writeln!(
-        uart,
-        "Bootstrap heap: {} / 262144 bytes (probe: {})",
-        heap_used,
-        heap_probe_ok
-    );
+    if let Some(output) = uart.as_mut() {
+        let _ = writeln!(output);
+        let _ = writeln!(output, "================================");
+        let _ = writeln!(output, "             RustOS");
+        let _ = writeln!(output, "================================");
+        let _ = writeln!(output, "Kernel entered successfully.");
+        let _ = writeln!(output, "Architecture: x86_64");
+        let _ = writeln!(output, "Boot path: Legacy BIOS");
+        let _ = writeln!(
+            output,
+            "Usable memory reported by bootloader: {} MiB",
+            usable_memory_bytes / (1024 * 1024)
+        );
+        let _ = writeln!(
+            output,
+            "Bootstrap heap: {} / 262144 bytes (probe: {})",
+            heap_used,
+            heap_probe_ok
+        );
 
-    match framebuffer_info {
-        Some(info) => {
-            let _ = writeln!(
-                uart,
-                "Framebuffer: {}x{} ({} bytes per pixel)",
-                info.width, info.height, info.bytes_per_pixel
-            );
-            let _ = writeln!(uart, "Framebuffer splash: {}", framebuffer_ready);
+        match framebuffer_info {
+            Some(info) => {
+                let _ = writeln!(
+                    output,
+                    "Framebuffer: {}x{} ({} bytes per pixel)",
+                    info.width, info.height, info.bytes_per_pixel
+                );
+                let _ = writeln!(output, "Framebuffer splash: {}", framebuffer_ready);
+            }
+            None => {
+                let _ = writeln!(output, "Framebuffer: unavailable");
+            }
         }
-        None => {
-            let _ = writeln!(uart, "Framebuffer: unavailable");
-        }
+
+        let pci_count = pci::report_devices(output);
+        let _ = writeln!(output, "PCI functions found: {}", pci_count);
+        let _ = writeln!(output, "Keyboard: PS/2 polling enabled");
+        let _ = writeln!(output, "RUSTOS_READY");
     }
-
-    let pci_count = pci::report_devices(&mut uart);
-    let _ = writeln!(uart, "PCI functions found: {}", pci_count);
-    let _ = writeln!(uart, "Keyboard: PS/2 polling enabled");
-    let _ = writeln!(uart, "RUSTOS_READY");
 
     let mut keyboard = keyboard::Ps2Keyboard::new();
     loop {
         if let Some(event) = keyboard.poll() {
-            let _ = keyboard::write_key_event(&mut uart, event);
+            if let Some(output) = uart.as_mut() {
+                let _ = keyboard::write_key_event(output, event);
+            }
         } else {
             core::hint::spin_loop();
         }
@@ -97,14 +101,14 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    let mut uart = serial();
-    let _ = writeln!(uart, "RUSTOS KERNEL PANIC: {info}");
+    if let Some(mut output) = serial() {
+        let _ = writeln!(output, "RUSTOS KERNEL PANIC: {info}");
+    }
 
     loop {
         x86_64::instructions::hlt();
     }
 }
-
 
 #[alloc_error_handler]
 fn allocation_error(layout: Layout) -> ! {
