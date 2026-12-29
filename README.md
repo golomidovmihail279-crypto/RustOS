@@ -11,12 +11,12 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - Freestanding x86_64 kernel using no_std and no_main.
 - Legacy BIOS disk image generated with the Rust bootloader project.
 - Kernel entry point using bootloader_api.
-- COM1 serial diagnostics and usable-memory-map reporting.
+- COM1 serial diagnostics, usable-memory-map reporting, and a tested Rust 4-KiB physical frame allocator core.
 - Simple startup splash drawn through the bootloader framebuffer.
 - Read-only PCI device enumeration.
 - Basic IDT exception handlers, legacy 8259 PIC remapping, and a 100 Hz PIT timer.
 - PS/2 keyboard IRQ input using a bounded lock-free scancode queue; the kernel idles with `sti; hlt`.
-- QEMU launcher and Rust-based QEMU smoke test that waits for the PIT interrupt counter to advance and checks PS/2 controller initialization.
+- QEMU launcher and Rust-based QEMU smoke test that validates boot, keyboard-controller initialization, physical frame map, and PIT interrupt.
 - Initial no_std Rust HTML tokenizer with unit tests.
 - Initial no_std Rust document model and text-edit operations with unit tests.
 - GitHub Actions build, unit-test, and QEMU boot-test workflow.
@@ -50,7 +50,7 @@ Run the automated boot check (QEMU must be installed):
 
 Run unit tests for the browser, office, input, and Raster PE-parser foundations:
 
-    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package raster-pe
+    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package raster-pe
 
 GitHub Actions runs the build, tests, and QEMU check on pushes and pull requests. A successful run uploads the BIOS image as a short-lived workflow artifact.
 
@@ -60,7 +60,7 @@ Raster is the planned Rust-native Windows compatibility runtime for selected Win
 
 ## Current limitations
 
-The current kernel has no desktop, storage drivers, filesystem, network stack, Wi-Fi, sound, laptop power management, or user-mode process runtime. Interrupt support is currently limited to the legacy PIC/PIT and PS/2 keyboard; APIC, USB input, and a dedicated double-fault stack are not implemented. The browser core currently tokenizes a small HTML subset, builds a lightweight DOM, and applies a small subset of CSS; it is not a usable browser. The office core currently provides an editable document model; it is not a full word processor, spreadsheet, or presentation editor.
+The current kernel has no desktop, storage drivers, filesystem, network stack, Wi-Fi, sound, laptop power management, or user-mode process runtime. The physical frame allocator is an early core only: it validates usable/reserved regions and returns physical frame addresses, but paging, mapping, zeroing, reclaiming, and freeing frames are not connected yet. The kernel still uses a small bootstrap bump allocator for heap allocations. Interrupt support is currently limited to the legacy PIC/PIT and PS/2 keyboard; APIC, USB input, and a dedicated double-fault stack are not implemented. The browser core currently tokenizes a small HTML subset, builds a lightweight DOM, and applies a small subset of CSS; it is not a usable browser. The office core currently provides an editable document model; it is not a full word processor, spreadsheet, or presentation editor.
 
 Do not install this prototype on the laptop's internal drive or use it as your main operating system. First test it in QEMU and then boot from a USB drive without touching the existing Linux Mint installation. Internal-disk installation is a separate later milestone.
 
