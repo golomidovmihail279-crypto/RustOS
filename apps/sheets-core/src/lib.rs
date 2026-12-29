@@ -3,12 +3,12 @@
 extern crate alloc;
 
 use alloc::string::{String, ToString};
-use alloc::vec;
 use alloc::vec::Vec;
 
 const MAX_ROWS: usize = 100_000;
 const MAX_COLUMNS: usize = 16_384;
 const MAX_FIELD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CELLS: usize = 4_000_000;
 
 /// A spreadsheet cell value.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +33,8 @@ pub enum CsvError {
     UnexpectedQuote,
     InvalidCharacterAfterQuote,
     FieldTooLarge,
+    TooManyRows,
+    TooManyColumns,
 }
 
 /// A sparse-by-row spreadsheet. Unwritten cells consume no memory.
@@ -80,9 +82,10 @@ impl Sheet {
             return Err(SheetError::CellOutOfRange);
         }
 
-        if row.saturating_mul(MAX_COLUMNS).saturating_add(column)
-            > MAX_ROWS.saturating_mul(MAX_COLUMNS)
-        {
+        let current_cells: usize = self.rows.iter().map(Vec::len).sum();
+        let existing_len = self.rows.get(row).map(Vec::len).unwrap_or(0);
+        let added_cells = column.saturating_add(1).saturating_sub(existing_len);
+        if current_cells.saturating_add(added_cells) > MAX_CELLS {
             return Err(SheetError::LimitExceeded);
         }
 
@@ -124,7 +127,7 @@ impl Sheet {
             } else if after_quote {
                 match character {
                     ',' => {
-                        push_csv_field(&mut row, &mut field);
+                        push_csv_field(&mut row, &mut field)?;
                         after_quote = false;
                         row_has_data = true;
                     }
@@ -178,7 +181,7 @@ impl Sheet {
             }
 
             if field.len() > MAX_FIELD_BYTES {
-                return Err(CsvError::FieldTooLarge);
+                return Err(CsvError::TooManyRows);
             }
         }
 
@@ -221,9 +224,16 @@ impl Sheet {
     }
 }
 
-fn push_csv_field(row: &mut Vec<CellValue>, field: &mut String) {
+fn push_csv_field(
+    row: &mut Vec<CellValue>,
+    field: &mut String,
+) -> Result<(), CsvError> {
+    if row.len() >= MAX_COLUMNS {
+        return Err(CsvError::TooManyColumns);
+    }
     row.push(parse_cell_value(field));
     field.clear();
+    Ok(())
 }
 
 fn push_csv_row(sheet: &mut Sheet, row: &mut Vec<CellValue>) -> Result<(), CsvError> {
