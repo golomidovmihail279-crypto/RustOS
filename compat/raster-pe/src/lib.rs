@@ -11,6 +11,13 @@ pub enum PeArchitecture {
     X86_64,
 }
 
+/// One entry from the PE Optional Header data-directory table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeDataDirectory {
+    pub virtual_address: u32,
+    pub size: u32,
+}
+
 /// A checked view of one PE section's metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SectionHeader {
@@ -67,6 +74,7 @@ pub struct PeImage {
     pub size_of_image: u32,
     pub size_of_headers: u32,
     pub subsystem: u16,
+    pub data_directories: Vec<PeDataDirectory>,
     pub sections: Vec<SectionHeader>,
 }
 
@@ -115,6 +123,9 @@ pub fn parse_pe(file: &[u8]) -> Result<PeImage, PeError> {
     let signature_end = pe_offset
         .checked_add(4)
         .ok_or(PeError::InvalidHeaderOffset)?;
+    if signature_end > file.len() {
+        return Err(PeError::InvalidHeaderOffset);
+    }
     if file.get(pe_offset..signature_end) != Some(b"PE\0\0") {
         return Err(PeError::InvalidPeSignature);
     }
@@ -149,21 +160,18 @@ pub fn parse_pe(file: &[u8]) -> Result<PeImage, PeError> {
         return Err(PeError::Truncated);
     }
 
-    let optional_magic = read_u16(file, optional_offset)?;
-    let (image_base, directory_count_offset, directory_table_offset, minimum_optional_size) =
+    if optional_header_size < 2 {
+        return Err(PeError::InvalidOptionalHeader);
+    }
+    let optional_header = file
+        .get(optional_offset..optional_end)
+        .ok_or(PeError::Truncated)?;
+    let optional_magic = read_u16(optional_header, 0)?;
+
+    let (directory_count_offset, directory_table_offset, minimum_optional_size) =
         match optional_magic {
-            PE32_MAGIC => (
-                u64::from(read_u32(file, optional_offset + 28)?),
-                92_usize,
-                96_usize,
-                96_usize,
-            ),
-            PE32_PLUS_MAGIC => (
-                read_u64(file, optional_offset + 24)?,
-                108_usize,
-                112_usize,
-                112_usize,
-            ),
+            PE32_MAGIC => (92_usize, 96_usize, 96_usize),
+            PE32_PLUS_MAGIC => (108_usize, 112_usize, 112_usize),
             _ => return Err(PeError::UnsupportedOptionalHeader),
         };
 
@@ -179,17 +187,35 @@ pub fn parse_pe(file: &[u8]) -> Result<PeImage, PeError> {
         return Err(PeError::InvalidOptionalHeader);
     }
 
-    let section_alignment = read_u32(file, optional_offset + 32)?;
-    let file_alignment = read_u32(file, optional_offset + 36)?;
-    let size_of_image = read_u32(file, optional_offset + 56)?;
-    let size_of_headers = read_u32(file, optional_offset + 60)?;
-    let subsystem = read_u16(file, optional_offset + 68)?;
-    let directory_count = read_u32(file, optional_offset + directory_count_offset)?;
+    let image_base = match optional_magic {
+        PE32_MAGIC => u64::from(read_u32(optional_header, 28)?),
+        PE32_PLUS_MAGIC => read_u64(optional_header, 24)?,
+        _ => return Err(PeError::UnsupportedOptionalHeader),
+    };
+    let section_alignment = read_u32(optional_header, 32)?;
+    let file_alignment = read_u32(optional_header, 36)?;
+    let size_of_image = read_u32(optional_header, 56)?;
+    let size_of_headers = read_u32(optional_header, 60)?;
+    let subsystem = read_u16(optional_header, 68)?;
+    let directory_count = usize::try_from(read_u32(optional_header, directory_count_offset)?)
+        .map_err(|_| PeError::InvalidOptionalHeader)?;
 
-    // The data-directory array must fit within the declared optional header.
+    // PE defines sixteen standard data-directory entries. The declared count
+    // must also fit inside the Optional Header supplied by the file.
     let available_directories = (optional_header_size - directory_table_offset) / 8;
-    if usize::try_from(directory_count).unwrap_or(usize::MAX) > available_directories {
+    if directory_count > 16 || directory_count > available_directories {
         return Err(PeError::InvalidOptionalHeader);
+    }
+
+    let mut data_directories = Vec::with_capacity(directory_count);
+    for index in 0..directory_count {
+        let entry_offset = directory_table_offset
+            .checked_add(index.checked_mul(8).ok_or(PeError::InvalidOptionalHeader)?)
+            .ok_or(PeError::InvalidOptionalHeader)?;
+        data_directories.push(PeDataDirectory {
+            virtual_address: read_u32(optional_header, entry_offset)?,
+            size: read_u32(optional_header, entry_offset + 4)?,
+        });
     }
 
     if section_alignment == 0
@@ -291,6 +317,7 @@ pub fn parse_pe(file: &[u8]) -> Result<PeImage, PeError> {
         size_of_image,
         size_of_headers,
         subsystem,
+        data_directories,
         sections,
     })
 }
@@ -376,6 +403,7 @@ mod tests {
         assert_eq!(image.architecture, PeArchitecture::X86_64);
         assert_eq!(image.image_base, 0x0000_0001_4000_0000);
         assert_eq!(image.subsystem, 3);
+        assert_eq!(image.data_directories.len(), 16);
         assert_eq!(image.sections.len(), 1);
         assert_eq!(image.sections[0].name_bytes(), b".text");
         assert!(image.sections[0].is_executable());
@@ -408,6 +436,20 @@ mod tests {
         let mut file = valid_x64_pe();
         put_u32(&mut file, 0x3C, u32::MAX);
         assert_eq!(parse_pe(&file), Err(PeError::InvalidHeaderOffset));
+    }
+
+    #[test]
+    fn rejects_a_truncated_optional_header_before_reading_fields() {
+        let mut file = valid_x64_pe();
+        put_u16(&mut file, PE_OFFSET + 4 + 16, 2);
+        assert_eq!(parse_pe(&file), Err(PeError::InvalidOptionalHeader));
+    }
+
+    #[test]
+    fn rejects_a_data_directory_count_larger_than_the_standard_table() {
+        let mut file = valid_x64_pe();
+        put_u32(&mut file, OPTIONAL_OFFSET + 108, 17);
+        assert_eq!(parse_pe(&file), Err(PeError::InvalidOptionalHeader));
     }
 
     #[test]
