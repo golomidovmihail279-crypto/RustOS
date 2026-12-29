@@ -132,7 +132,7 @@ impl Sheet {
                         row_has_data = true;
                     }
                     '\n' => {
-                        push_csv_field(&mut row, &mut field);
+                        push_csv_field(&mut row, &mut field)?;
                         push_csv_row(&mut sheet, &mut row)?;
                         after_quote = false;
                         row_has_data = false;
@@ -141,7 +141,7 @@ impl Sheet {
                         if chars.peek() == Some(&'\n') {
                             chars.next();
                         }
-                        push_csv_field(&mut row, &mut field);
+                        push_csv_field(&mut row, &mut field)?;
                         push_csv_row(&mut sheet, &mut row)?;
                         after_quote = false;
                         row_has_data = false;
@@ -157,11 +157,11 @@ impl Sheet {
                     }
                     '"' => return Err(CsvError::UnexpectedQuote),
                     ',' => {
-                        push_csv_field(&mut row, &mut field);
+                        push_csv_field(&mut row, &mut field)?;
                         row_has_data = true;
                     }
                     '\n' => {
-                        push_csv_field(&mut row, &mut field);
+                        push_csv_field(&mut row, &mut field)?;
                         push_csv_row(&mut sheet, &mut row)?;
                         row_has_data = false;
                     }
@@ -169,7 +169,7 @@ impl Sheet {
                         if chars.peek() == Some(&'\n') {
                             chars.next();
                         }
-                        push_csv_field(&mut row, &mut field);
+                        push_csv_field(&mut row, &mut field)?;
                         push_csv_row(&mut sheet, &mut row)?;
                         row_has_data = false;
                     }
@@ -181,7 +181,7 @@ impl Sheet {
             }
 
             if field.len() > MAX_FIELD_BYTES {
-                return Err(CsvError::TooManyRows);
+                return Err(CsvError::FieldTooLarge);
             }
         }
 
@@ -190,7 +190,7 @@ impl Sheet {
         }
 
         if row_has_data || !field.is_empty() || !row.is_empty() || after_quote {
-            push_csv_field(&mut row, &mut field);
+            push_csv_field(&mut row, &mut field)?;
             push_csv_row(&mut sheet, &mut row)?;
         }
 
@@ -238,7 +238,7 @@ fn push_csv_field(
 
 fn push_csv_row(sheet: &mut Sheet, row: &mut Vec<CellValue>) -> Result<(), CsvError> {
     if sheet.rows.len() >= MAX_ROWS {
-        return Err(CsvError::FieldTooLarge);
+        return Err(CsvError::TooManyRows);
     }
 
     sheet.rows.push(core::mem::take(row));
