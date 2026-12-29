@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kernel"]
+members = ["kernel", "apps/browser-core", "apps/office-core"]
 
 [package]
 name = "rustos"
