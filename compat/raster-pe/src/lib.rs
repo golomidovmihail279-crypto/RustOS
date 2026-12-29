@@ -28,6 +28,20 @@ pub struct PeImportDescriptor<'a> {
     pub forwarder_chain: u32,
 }
 
+/// A function imported from a Windows DLL by name or ordinal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeImportSymbol<'a> {
+    Name { hint: u16, name: &'a [u8] },
+    Ordinal(u16),
+}
+
+/// An imported function together with the DLL that provides it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeImportedSymbol<'a> {
+    pub dll_name: &'a [u8],
+    pub symbol: PeImportSymbol<'a>,
+}
+
 /// A checked view of one PE section's metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SectionHeader {
@@ -103,6 +117,7 @@ pub enum PeError {
     InvalidSectionData,
     InvalidRva,
     InvalidImportTable,
+    InvalidImportThunk,
     InvalidAlignment,
     InvalidImageSize,
 }
@@ -225,6 +240,103 @@ impl PeImage {
         }
 
         Ok(imports)
+    }
+
+    /// Reads imported function names and ordinals from the PE thunk tables.
+    ///
+    /// The parser is bounded to 4096 entries per DLL and 16384 entries total.
+    /// It does not resolve or call any imported function.
+    pub fn imported_symbols<'a>(
+        &self,
+        file: &'a [u8],
+    ) -> Result<Vec<PeImportedSymbol<'a>>, PeError> {
+        const MAX_SYMBOLS_PER_DLL: usize = 4096;
+        const MAX_TOTAL_SYMBOLS: usize = 16384;
+
+        let descriptors = self.import_descriptors(file)?;
+        let mut symbols = Vec::new();
+
+        for descriptor in descriptors {
+            let lookup_rva = if descriptor.original_first_thunk != 0 {
+                descriptor.original_first_thunk
+            } else {
+                descriptor.first_thunk
+            };
+            let table = self.rva_to_file_slice(file, lookup_rva)?;
+            let entry_width = match self.architecture {
+                PeArchitecture::X86 => 4,
+                PeArchitecture::X86_64 => 8,
+            };
+            let available_entries = table.len() / entry_width;
+            let entries_to_check = available_entries.min(MAX_SYMBOLS_PER_DLL + 1);
+            let mut terminated = false;
+
+            for index in 0..entries_to_check {
+                let offset = index
+                    .checked_mul(entry_width)
+                    .ok_or(PeError::InvalidImportThunk)?;
+                let value = match self.architecture {
+                    PeArchitecture::X86 => u64::from(read_u32(table, offset)?),
+                    PeArchitecture::X86_64 => read_u64(table, offset)?,
+                };
+
+                if value == 0 {
+                    terminated = true;
+                    break;
+                }
+
+                let ordinal_flag = match self.architecture {
+                    PeArchitecture::X86 => 0x8000_0000_u64,
+                    PeArchitecture::X86_64 => 0x8000_0000_0000_0000_u64,
+                };
+
+                let symbol = if value & ordinal_flag != 0 {
+                    let reserved_mask = match self.architecture {
+                        PeArchitecture::X86 => 0x7FFF_0000_u64,
+                        PeArchitecture::X86_64 => 0x7FFF_FFFF_FFFF_0000_u64,
+                    };
+                    if value & reserved_mask != 0 {
+                        return Err(PeError::InvalidImportThunk);
+                    }
+                    PeImportSymbol::Ordinal((value & 0xFFFF) as u16)
+                } else {
+                    let name_rva =
+                        u32::try_from(value).map_err(|_| PeError::InvalidImportThunk)?;
+                    let import_by_name = self.rva_to_file_slice(file, name_rva)?;
+                    let hint = read_u16(import_by_name, 0)
+                        .map_err(|_| PeError::InvalidImportThunk)?;
+                    let name_region = import_by_name
+                        .get(2..)
+                        .ok_or(PeError::InvalidImportThunk)?;
+                    let name_end = name_region
+                        .iter()
+                        .position(|byte| *byte == 0)
+                        .ok_or(PeError::InvalidImportThunk)?;
+                    if name_end == 0 {
+                        return Err(PeError::InvalidImportThunk);
+                    }
+
+                    PeImportSymbol::Name {
+                        hint,
+                        name: &name_region[..name_end],
+                    }
+                };
+
+                if symbols.len() >= MAX_TOTAL_SYMBOLS {
+                    return Err(PeError::InvalidImportThunk);
+                }
+                symbols.push(PeImportedSymbol {
+                    dll_name: descriptor.dll_name,
+                    symbol,
+                });
+            }
+
+            if !terminated {
+                return Err(PeError::InvalidImportThunk);
+            }
+        }
+
+        Ok(symbols)
     }
 }
 
@@ -506,6 +618,10 @@ mod tests {
         put_u32(&mut file, 0x20C, 0x1030);
         put_u32(&mut file, 0x210, 0x1050);
         file[0x230..0x23D].copy_from_slice(b"KERNEL32.dll\0");
+        put_u64(&mut file, 0x240, 0x1060);
+        put_u64(&mut file, 0x248, 0);
+        put_u16(&mut file, 0x260, 7);
+        file[0x262..0x267].copy_from_slice(b"Beep\0");
         file
     }
 
@@ -568,6 +684,55 @@ mod tests {
         assert_eq!(imports[0].dll_name, b"KERNEL32.dll");
         assert_eq!(imports[0].original_first_thunk, 0x1040);
         assert_eq!(imports[0].first_thunk, 0x1050);
+    }
+
+    #[test]
+    fn reads_imported_function_names_and_hints() {
+        let file = pe_with_imports();
+        let image = parse_pe(&file).unwrap();
+        let symbols = image.imported_symbols(&file).unwrap();
+
+        assert_eq!(symbols.len(), 1);
+        assert_eq!(symbols[0].dll_name, b"KERNEL32.dll");
+        assert_eq!(
+            symbols[0].symbol,
+            super::PeImportSymbol::Name {
+                hint: 7,
+                name: b"Beep"
+            }
+        );
+    }
+
+    #[test]
+    fn reads_ordinal_imports() {
+        let mut file = pe_with_imports();
+        put_u64(&mut file, 0x240, 0x8000_0000_0000_002A);
+        let image = parse_pe(&file).unwrap();
+        let symbols = image.imported_symbols(&file).unwrap();
+
+        assert_eq!(symbols[0].symbol, super::PeImportSymbol::Ordinal(42));
+    }
+
+    #[test]
+    fn uses_first_thunk_when_original_first_thunk_is_zero() {
+        let mut file = pe_with_imports();
+        put_u32(&mut file, 0x200, 0);
+        put_u32(&mut file, 0x210, 0x1040);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(image.imported_symbols(&file).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejects_an_import_symbol_outside_file_backed_sections() {
+        let mut file = pe_with_imports();
+        put_u64(&mut file, 0x240, 0x3000);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.imported_symbols(&file),
+            Err(PeError::InvalidRva)
+        );
     }
 
     #[test]
