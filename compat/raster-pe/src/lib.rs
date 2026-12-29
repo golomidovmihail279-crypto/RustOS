@@ -1021,11 +1021,11 @@ mod tests {
         put_u32(&mut file, 0x218, 1);
         put_u32(&mut file, 0x21C, 0x1040);
         put_u32(&mut file, 0x220, 0x1044);
-        put_u32(&mut file, 0x224, 0x1048);
+        put_u32(&mut file, 0x224, 0x1050);
 
         put_u32(&mut file, 0x240, 0x1180);
         put_u32(&mut file, 0x244, 0x1060);
-        put_u16(&mut file, 0x248, 0);
+        put_u16(&mut file, 0x250, 0);
         file[0x260..0x267].copy_from_slice(b"RustFn\\0");
         file
     }
@@ -1127,8 +1127,8 @@ mod tests {
         put_u32(&mut file, 0x218, 2);
         put_u32(&mut file, 0x244, 0x1060);
         put_u32(&mut file, 0x248, 0x1068);
-        put_u16(&mut file, 0x24C, 0);
-        put_u16(&mut file, 0x24E, 0);
+        put_u16(&mut file, 0x250, 0);
+        put_u16(&mut file, 0x252, 0);
         file[0x268..0x272].copy_from_slice(b"RustAlias\\0");
 
         let image = parse_pe(&file).unwrap();
@@ -1177,7 +1177,7 @@ mod tests {
     #[test]
     fn rejects_export_name_ordinals_outside_the_function_table() {
         let mut file = pe_with_exports();
-        put_u16(&mut file, 0x248, 1);
+        put_u16(&mut file, 0x250, 1);
         let image = parse_pe(&file).unwrap();
 
         assert_eq!(
