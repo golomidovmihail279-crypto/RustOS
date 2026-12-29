@@ -397,14 +397,14 @@ mod tests {
     #[test]
     fn rejects_a_frame_that_does_not_belong_to_a_usable_region() {
         let usable = [MemoryRegion::usable(0x1000, 0x3000)];
-        let reserved = [MemoryRegion::reserved(0x9000, 0xB000)];
+        let other_region = [MemoryRegion::usable(0x9000, 0xB000)];
         let mut allocator = FrameAllocator::new(&usable).unwrap();
-        let mut other_allocator = FrameAllocator::new(&reserved).unwrap();
-        let reserved_frame = other_allocator.allocate().unwrap();
+        let mut other_allocator = FrameAllocator::new(&other_region).unwrap();
+        let foreign_frame = other_allocator.allocate().unwrap();
 
         // SAFETY: this deliberately tests rejection of a frame from another allocator.
         assert_eq!(
-            unsafe { allocator.deallocate(reserved_frame) },
+            unsafe { allocator.deallocate(foreign_frame) },
             Err(super::FrameDeallocationError::FrameNotUsable)
         );
     }
