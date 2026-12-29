@@ -18,6 +18,16 @@ pub struct PeDataDirectory {
     pub size: u32,
 }
 
+/// One imported DLL referenced by a PE import descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeImportDescriptor<'a> {
+    pub dll_name: &'a [u8],
+    pub original_first_thunk: u32,
+    pub first_thunk: u32,
+    pub timestamp: u32,
+    pub forwarder_chain: u32,
+}
+
 /// A checked view of one PE section's metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SectionHeader {
@@ -91,8 +101,131 @@ pub enum PeError {
     InvalidSectionCount,
     InvalidSectionTable,
     InvalidSectionData,
+    InvalidRva,
+    InvalidImportTable,
     InvalidAlignment,
     InvalidImageSize,
+}
+
+impl PeImage {
+    /// Maps an RVA to the remaining file-backed bytes in its header or section.
+    pub fn rva_to_file_slice<'a>(
+        &self,
+        file: &'a [u8],
+        rva: u32,
+    ) -> Result<&'a [u8], PeError> {
+        let rva = usize::try_from(rva).map_err(|_| PeError::InvalidRva)?;
+        let header_size =
+            usize::try_from(self.size_of_headers).map_err(|_| PeError::InvalidRva)?;
+
+        if rva < header_size {
+            return file.get(rva..header_size).ok_or(PeError::InvalidRva);
+        }
+
+        for section in &self.sections {
+            let section_start = usize::try_from(section.virtual_address)
+                .map_err(|_| PeError::InvalidRva)?;
+            let raw_size =
+                usize::try_from(section.raw_size).map_err(|_| PeError::InvalidRva)?;
+
+            let Some(relative) = rva.checked_sub(section_start) else {
+                continue;
+            };
+            if relative >= raw_size {
+                continue;
+            }
+
+            let raw_start =
+                usize::try_from(section.raw_offset).map_err(|_| PeError::InvalidRva)?;
+            let file_start = raw_start
+                .checked_add(relative)
+                .ok_or(PeError::InvalidRva)?;
+            let file_end = raw_start
+                .checked_add(raw_size)
+                .ok_or(PeError::InvalidRva)?;
+            return file.get(file_start..file_end).ok_or(PeError::InvalidRva);
+        }
+
+        Err(PeError::InvalidRva)
+    }
+
+    /// Reads the import descriptor table and its DLL names without executing code.
+    ///
+    /// The returned names borrow directly from the input PE file.
+    pub fn import_descriptors<'a>(
+        &self,
+        file: &'a [u8],
+    ) -> Result<Vec<PeImportDescriptor<'a>>, PeError> {
+        const IMPORT_DIRECTORY_INDEX: usize = 1;
+        const IMPORT_DESCRIPTOR_SIZE: usize = 20;
+
+        let Some(directory) = self.data_directories.get(IMPORT_DIRECTORY_INDEX) else {
+            return Ok(Vec::new());
+        };
+
+        if directory.virtual_address == 0 && directory.size == 0 {
+            return Ok(Vec::new());
+        }
+        if directory.virtual_address == 0
+            || directory.size == 0
+            || directory.size % IMPORT_DESCRIPTOR_SIZE as u32 != 0
+        {
+            return Err(PeError::InvalidImportTable);
+        }
+
+        let table = self
+            .rva_to_file_slice(file, directory.virtual_address)?
+            .get(..usize::try_from(directory.size).map_err(|_| PeError::InvalidImportTable)?)
+            .ok_or(PeError::InvalidImportTable)?;
+
+        let mut imports = Vec::new();
+        let mut terminated = false;
+
+        for descriptor in table.chunks_exact(IMPORT_DESCRIPTOR_SIZE) {
+            let original_first_thunk = read_u32(descriptor, 0)?;
+            let timestamp = read_u32(descriptor, 4)?;
+            let forwarder_chain = read_u32(descriptor, 8)?;
+            let name_rva = read_u32(descriptor, 12)?;
+            let first_thunk = read_u32(descriptor, 16)?;
+
+            if original_first_thunk == 0
+                && timestamp == 0
+                && forwarder_chain == 0
+                && name_rva == 0
+                && first_thunk == 0
+            {
+                terminated = true;
+                break;
+            }
+
+            if name_rva == 0 || first_thunk == 0 {
+                return Err(PeError::InvalidImportTable);
+            }
+
+            let name_region = self.rva_to_file_slice(file, name_rva)?;
+            let name_end = name_region
+                .iter()
+                .position(|byte| *byte == 0)
+                .ok_or(PeError::InvalidImportTable)?;
+            if name_end == 0 {
+                return Err(PeError::InvalidImportTable);
+            }
+
+            imports.push(PeImportDescriptor {
+                dll_name: &name_region[..name_end],
+                original_first_thunk,
+                first_thunk,
+                timestamp,
+                forwarder_chain,
+            });
+        }
+
+        if !terminated {
+            return Err(PeError::InvalidImportTable);
+        }
+
+        Ok(imports)
+    }
 }
 
 const DOS_HEADER_SIZE: usize = 64;
@@ -363,6 +496,19 @@ mod tests {
         bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     }
 
+    fn pe_with_imports() -> alloc::vec::Vec<u8> {
+        let mut file = valid_x64_pe();
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 8, 0x1000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 12, 40);
+
+        // One IMAGE_IMPORT_DESCRIPTOR followed by its null terminator.
+        put_u32(&mut file, 0x200, 0x1040);
+        put_u32(&mut file, 0x20C, 0x1030);
+        put_u32(&mut file, 0x210, 0x1050);
+        file[0x230..0x23D].copy_from_slice(b"KERNEL32.dll\\0");
+        file
+    }
+
     fn valid_x64_pe() -> alloc::vec::Vec<u8> {
         let mut bytes = alloc::vec![0_u8; 0x400];
 
@@ -410,6 +556,39 @@ mod tests {
         assert!(image.sections[0].is_readable());
         assert!(!image.sections[0].is_writable());
         assert_eq!(image.sections[0].raw_data(&file).unwrap().len(), 0x200);
+    }
+
+    #[test]
+    fn reads_import_descriptors_and_bounded_dll_names() {
+        let file = pe_with_imports();
+        let image = parse_pe(&file).unwrap();
+        let imports = image.import_descriptors(&file).unwrap();
+
+        assert_eq!(imports.len(), 1);
+        assert_eq!(imports[0].dll_name, b"KERNEL32.dll");
+        assert_eq!(imports[0].original_first_thunk, 0x1040);
+        assert_eq!(imports[0].first_thunk, 0x1050);
+    }
+
+    #[test]
+    fn rejects_an_import_table_without_a_terminator() {
+        let mut file = pe_with_imports();
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 12, 20);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.import_descriptors(&file),
+            Err(PeError::InvalidImportTable)
+        );
+    }
+
+    #[test]
+    fn rejects_an_import_name_outside_file_backed_sections() {
+        let mut file = pe_with_imports();
+        put_u32(&mut file, 0x20C, 0x3000);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(image.import_descriptors(&file), Err(PeError::InvalidRva));
     }
 
     #[test]
