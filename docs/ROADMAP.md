@@ -58,6 +58,7 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 
 ## Milestone 5 — RustOS Browser
 
+- [x] Initial no_std HTML tokenizer with unit tests
 - [ ] Local HTML document viewer
 - [ ] HTML and DOM
 - [ ] Basic CSS layout
@@ -69,7 +70,8 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 
 ## Milestone 6 — Rust Office
 
-- [ ] Shared document model and text editor
+- [x] Initial no_std document model and text-edit operations with unit tests
+- [ ] Shared document model and visual text editor
 - [ ] ODT/DOCX text document import/export
 - [ ] Spreadsheet and CSV support
 - [ ] XLSX import/export
