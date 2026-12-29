@@ -1,0 +1,40 @@
+name: RustOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-boot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qemu-system-x86
+
+      - name: Build RustOS and the BIOS image
+        run: cargo build --release --package rustos
+
+      - name: Boot the kernel in QEMU
+        run: cargo run --release --package rustos --bin qemu-smoke
+
+      - name: Upload bootable BIOS image
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustos-bios-image
+          path: target/rustos-bios.img
+          if-no-files-found: error
+          retention-days: 14
