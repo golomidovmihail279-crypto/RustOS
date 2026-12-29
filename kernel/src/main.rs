@@ -1,7 +1,10 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod framebuffer;
+mod memory;
 mod pci;
 
 use bootloader_api::info::MemoryRegionKind;
@@ -28,6 +31,11 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             total.saturating_add(region.end.saturating_sub(region.start))
         });
 
+    // Exercise the bootstrap heap with a small allocation.
+    let heap_probe = alloc::vec![0x52_u8, 0x75, 0x73, 0x74];
+    let heap_probe_ok = heap_probe.as_slice() == b"Rust";
+    let heap_used = memory::ALLOCATOR.used();
+
     let framebuffer_info = boot_info.framebuffer.as_ref().map(|buffer| buffer.info());
     let framebuffer_ready = match boot_info.framebuffer.as_mut() {
         Some(buffer) => framebuffer::draw_boot_splash(buffer),
@@ -47,6 +55,12 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         uart,
         "Usable memory reported by bootloader: {} MiB",
         usable_memory_bytes / (1024 * 1024)
+    );
+    let _ = writeln!(
+        uart,
+        "Bootstrap heap: {} / 262144 bytes (probe: {})",
+        heap_used,
+        heap_probe_ok
     );
 
     match framebuffer_info {
