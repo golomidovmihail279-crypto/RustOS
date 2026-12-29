@@ -1,6 +1,9 @@
 #![no_std]
 #![no_main]
 
+mod framebuffer;
+
+use bootloader_api::info::MemoryRegionKind;
 use bootloader_api::{entry_point, BootInfo};
 use core::fmt::Write;
 use core::panic::PanicInfo;
@@ -15,7 +18,21 @@ fn serial() -> Uart16550Tty<PioBackend> {
         .expect("failed to initialize COM1")
 }
 
-fn kernel_main(_boot_info: &'static mut BootInfo) -> ! {
+fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
+    let usable_memory_bytes = boot_info
+        .memory_regions
+        .iter()
+        .filter(|region| region.kind == MemoryRegionKind::Usable)
+        .fold(0_u64, |total, region| {
+            total.saturating_add(region.end.saturating_sub(region.start))
+        });
+
+    let framebuffer_info = boot_info.framebuffer.as_ref().map(|buffer| buffer.info());
+    let framebuffer_ready = match boot_info.framebuffer.as_mut() {
+        Some(buffer) => framebuffer::draw_boot_splash(buffer),
+        None => false,
+    };
+
     let mut uart = serial();
 
     let _ = writeln!(uart);
@@ -25,9 +42,28 @@ fn kernel_main(_boot_info: &'static mut BootInfo) -> ! {
     let _ = writeln!(uart, "Kernel entered successfully.");
     let _ = writeln!(uart, "Architecture: x86_64");
     let _ = writeln!(uart, "Boot path: Legacy BIOS");
-    let _ = writeln!(uart, "Output: COM1 serial console");
-    let _ = writeln!(uart, "Milestone: initial kernel bootstrap");
-    let _ = writeln!(uart, "The kernel is now idle.");
+    let _ = writeln!(
+        uart,
+        "Usable memory reported by bootloader: {} MiB",
+        usable_memory_bytes / (1024 * 1024)
+    );
+
+    match framebuffer_info {
+        Some(info) => {
+            let _ = writeln!(
+                uart,
+                "Framebuffer: {}x{} ({} bytes per pixel)",
+                info.width, info.height, info.bytes_per_pixel
+            );
+            let _ = writeln!(uart, "Framebuffer splash: {}", framebuffer_ready);
+        }
+        None => {
+            let _ = writeln!(uart, "Framebuffer: unavailable");
+        }
+    }
+
+    let _ = writeln!(uart, "RUSTOS_READY");
+    let _ = writeln!(uart, "Kernel idle.");
 
     loop {
         x86_64::instructions::hlt();
