@@ -541,3 +541,324 @@ mod dom_tests {
         assert_eq!(document.text_content(), "Safe");
     }
 }
+
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Color {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Display {
+    Block,
+    Inline,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComputedStyle {
+    pub display: Display,
+    pub color: Color,
+    pub background: Option<Color>,
+    pub font_size_px: u8,
+    pub margin_px: u8,
+    pub padding_px: u8,
+    pub width_px: Option<u16>,
+    pub height_px: Option<u16>,
+    pub text_align: TextAlign,
+}
+
+impl Default for ComputedStyle {
+    fn default() -> Self {
+        Self {
+            display: Display::Inline,
+            color: Color { red: 0, green: 0, blue: 0 },
+            background: None,
+            font_size_px: 16,
+            margin_px: 0,
+            padding_px: 0,
+            width_px: None,
+            height_px: None,
+            text_align: TextAlign::Left,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Declaration<'a> {
+    name: &'a str,
+    value: &'a str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CssRule<'a> {
+    selectors: &'a str,
+    declarations: Vec<Declaration<'a>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StyleSheet<'a> {
+    rules: Vec<CssRule<'a>>,
+}
+
+impl<'a> StyleSheet<'a> {
+    /// Parses a deliberately small CSS subset: simple selectors and declarations.
+    pub fn parse(source: &'a str) -> Self {
+        let mut sheet = Self::default();
+        let mut rest = source;
+
+        while let Some(open) = rest.find('{') {
+            let selectors = rest[..open].trim();
+            let after_open = &rest[open + 1..];
+            let Some(close) = after_open.find('}') else {
+                break;
+            };
+
+            let declarations = parse_declarations(&after_open[..close]);
+            if !selectors.is_empty() && !declarations.is_empty() {
+                sheet.rules.push(CssRule {
+                    selectors,
+                    declarations,
+                });
+            }
+
+            rest = &after_open[close + 1..];
+        }
+
+        sheet
+    }
+
+    pub fn style_for(&self, element: &Element<'_>) -> ComputedStyle {
+        let mut style = default_style_for(element.name);
+
+        for rule in &self.rules {
+            if selector_list_matches(rule.selectors, element) {
+                apply_declarations(&mut style, &rule.declarations);
+            }
+        }
+
+        // Inline styles have higher priority than stylesheet rules.
+        if let Some(inline) = element.attribute("style") {
+            let declarations = parse_declarations(inline);
+            apply_declarations(&mut style, &declarations);
+        }
+
+        style
+    }
+}
+
+fn parse_declarations(source: &str) -> Vec<Declaration<'_>> {
+    let mut result = Vec::new();
+
+    for part in source.split(';') {
+        let Some(separator) = part.find(':') else {
+            continue;
+        };
+
+        let name = part[..separator].trim();
+        let value = part[separator + 1..].trim();
+
+        if !name.is_empty() && !value.is_empty() {
+            result.push(Declaration {
+                name,
+                value: strip_important(value),
+            });
+        }
+    }
+
+    result
+}
+
+fn strip_important(value: &str) -> &str {
+    value
+        .strip_suffix("!important")
+        .map(str::trim)
+        .unwrap_or(value)
+}
+
+fn selector_list_matches(selectors: &str, element: &Element<'_>) -> bool {
+    selectors
+        .split(',')
+        .map(str::trim)
+        .any(|selector| simple_selector_matches(selector, element))
+}
+
+fn simple_selector_matches(selector: &str, element: &Element<'_>) -> bool {
+    if selector == "*" {
+        return true;
+    }
+
+    if let Some(id) = selector.strip_prefix('#') {
+        return element.attribute("id") == Some(id);
+    }
+
+    if let Some(class) = selector.strip_prefix('.') {
+        return element
+            .attribute("class")
+            .is_some_and(|classes| classes.split_ascii_whitespace().any(|item| item == class));
+    }
+
+    if let Some((tag, class)) = selector.split_once('.') {
+        return element.name.eq_ignore_ascii_case(tag)
+            && element
+                .attribute("class")
+                .is_some_and(|classes| classes.split_ascii_whitespace().any(|item| item == class));
+    }
+
+    element.name.eq_ignore_ascii_case(selector)
+}
+
+fn default_style_for(name: &str) -> ComputedStyle {
+    let mut style = ComputedStyle::default();
+    if matches!(
+        name.to_ascii_lowercase().as_str(),
+        "address" | "article" | "blockquote" | "body" | "div" | "footer" | "form"
+            | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hr"
+            | "li" | "main" | "nav" | "ol" | "p" | "pre" | "section" | "ul"
+    ) {
+        style.display = Display::Block;
+    }
+
+    if name.eq_ignore_ascii_case("h1") {
+        style.font_size_px = 32;
+    } else if name.eq_ignore_ascii_case("h2") {
+        style.font_size_px = 24;
+    } else if name.eq_ignore_ascii_case("h3") {
+        style.font_size_px = 20;
+    }
+
+    style
+}
+
+fn apply_declarations(style: &mut ComputedStyle, declarations: &[Declaration<'_>]) {
+    for declaration in declarations {
+        match declaration.name.to_ascii_lowercase().as_str() {
+            "display" => {
+                style.display = match declaration.value {
+                    "block" => Display::Block,
+                    "inline" => Display::Inline,
+                    "none" => Display::None,
+                    _ => style.display,
+                };
+            }
+            "color" => {
+                if let Some(color) = parse_color(declaration.value) {
+                    style.color = color;
+                }
+            }
+            "background" | "background-color" => {
+                style.background = parse_color(declaration.value);
+            }
+            "font-size" => {
+                if let Some(value) = parse_px(declaration.value) {
+                    style.font_size_px = value.clamp(6, 48) as u8;
+                }
+            }
+            "margin" => {
+                if let Some(value) = parse_px(declaration.value) {
+                    style.margin_px = value.min(64) as u8;
+                }
+            }
+            "padding" => {
+                if let Some(value) = parse_px(declaration.value) {
+                    style.padding_px = value.min(64) as u8;
+                }
+            }
+            "width" => style.width_px = parse_px(declaration.value),
+            "height" => style.height_px = parse_px(declaration.value),
+            "text-align" => {
+                style.text_align = match declaration.value {
+                    "left" => TextAlign::Left,
+                    "center" => TextAlign::Center,
+                    "right" => TextAlign::Right,
+                    _ => style.text_align,
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+fn parse_px(value: &str) -> Option<u16> {
+    let value = value.strip_suffix("px")?.trim();
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+fn parse_color(value: &str) -> Option<Color> {
+    let named = match value.to_ascii_lowercase().as_str() {
+        "black" => return Some(Color { red: 0, green: 0, blue: 0 }),
+        "white" => return Some(Color { red: 255, green: 255, blue: 255 }),
+        "red" => return Some(Color { red: 255, green: 0, blue: 0 }),
+        "green" => return Some(Color { red: 0, green: 128, blue: 0 }),
+        "blue" => return Some(Color { red: 0, green: 0, blue: 255 }),
+        "gray" | "grey" => return Some(Color { red: 128, green: 128, blue: 128 }),
+        _ => value.strip_prefix('#')?,
+    };
+
+    if named.len() != 6 {
+        return None;
+    }
+
+    let red = u8::from_str_radix(&named[0..2], 16).ok()?;
+    let green = u8::from_str_radix(&named[2..4], 16).ok()?;
+    let blue = u8::from_str_radix(&named[4..6], 16).ok()?;
+
+    Some(Color { red, green, blue })
+}
+
+#[cfg(test)]
+mod css_tests {
+    use super::{Color, Display, HtmlDocument, StyleSheet, TextAlign};
+
+    #[test]
+    fn applies_tag_class_and_id_rules() {
+        let document = HtmlDocument::parse(
+            r#"<p id="intro" class="lead big">Hello</p>"#,
+        );
+        let element = document.first_element("p").unwrap();
+        let sheet = StyleSheet::parse(
+            "p { display: block; } .lead { color: #123456; } #intro { font-size: 20px; }",
+        );
+
+        let style = sheet.style_for(element);
+
+        assert_eq!(style.display, Display::Block);
+        assert_eq!(style.color, Color { red: 0x12, green: 0x34, blue: 0x56 });
+        assert_eq!(style.font_size_px, 20);
+    }
+
+    #[test]
+    fn inline_style_overrides_stylesheet() {
+        let document = HtmlDocument::parse(
+            r#"<p style="color: red; text-align: center">Hello</p>"#,
+        );
+        let element = document.first_element("p").unwrap();
+        let sheet = StyleSheet::parse("p { color: blue; text-align: left; }");
+        let style = sheet.style_for(element);
+
+        assert_eq!(style.color, Color { red: 255, green: 0, blue: 0 });
+        assert_eq!(style.text_align, TextAlign::Center);
+    }
+
+    #[test]
+    fn ignores_unsupported_values_safely() {
+        let document = HtmlDocument::parse("<span>Hello</span>");
+        let element = document.first_element("span").unwrap();
+        let sheet = StyleSheet::parse("span { position: fixed; color: nonsense; }");
+
+        assert_eq!(sheet.style_for(element).display, Display::Inline);
+        assert_eq!(sheet.style_for(element).color, Color { red: 0, green: 0, blue: 0 });
+    }
+}
