@@ -389,7 +389,8 @@ mod tests {
         assert_eq!(allocator.available_frame_count(), 3);
         assert_eq!(allocator.allocated_frame_count(), 1);
         assert_eq!(allocator.allocate().unwrap(), first);
-        assert_eq!(allocator.allocate().unwrap(), allocator.allocate().unwrap());
+        assert_eq!(allocator.allocate().unwrap().start_address(), 0x3000);
+        assert_eq!(allocator.allocate().unwrap().start_address(), 0x4000);
         assert_eq!(second.start_address(), 0x2000);
     }
 
