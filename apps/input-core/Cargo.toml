@@ -1,0 +1,9 @@
+[package]
+name = "rustos-input-core"
+version = "0.1.0"
+edition = "2024"
+description = "PS/2 Set 1 keyboard decoder for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
