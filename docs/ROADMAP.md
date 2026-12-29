@@ -1,6 +1,8 @@
 # RustOS roadmap
 
-RustOS is an experimental operating system written primarily in Rust. The first hardware target is the ASUS X51RL, which uses a Legacy BIOS-era x86 platform. The exact CPU model, RAM capacity, and device revisions still need to be identified before hardware compatibility can be claimed.
+RustOS is an experimental operating system written primarily in Rust. The first target is the ASUS X51RL and compatible x86_64 computers with Legacy BIOS.
+
+**Current stage: early kernel prototype. Not suitable as a daily-use OS.**
 
 ## Milestone 0 — Bootable kernel
 
@@ -9,52 +11,71 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 - [x] Legacy BIOS image generation through the Rust bootloader
 - [x] Kernel entry point
 - [x] COM1 serial diagnostics
-- [ ] Verify a release build in CI
-- [ ] Boot and inspect output in QEMU
+- [x] Read usable memory map from boot information
+- [x] Draw a simple RustOS splash on a supported framebuffer
+- [x] Export target/rustos-bios.img
+- [x] Add QEMU boot smoke test
+- [x] Add GitHub Actions build and QEMU test workflow
+- [ ] Verify first successful CI run
 
 ## Milestone 1 — Basic hardware
 
-- [ ] Boot information and memory map inspection
+- [ ] Validate framebuffer output in QEMU and on X51RL
 - [ ] Physical memory manager
 - [ ] Interrupt descriptor table and exception handlers
 - [ ] Timer
-- [ ] Keyboard input
-- [ ] Framebuffer console
+- [ ] PS/2 keyboard input
+- [ ] Basic text console
+- [ ] PCI device discovery and hardware ID report
 
 ## Milestone 2 — Core operating-system services
 
 - [ ] Heap allocator
 - [ ] Paging and virtual memory management
-- [ ] PCI device discovery
 - [ ] Block-device interface
 - [ ] Initial read-only filesystem
-- [ ] Task scheduling and user/kernel separation
+- [ ] Writable filesystem
+- [ ] Task scheduler and user/kernel separation
+- [ ] System call and IPC interfaces
 
 ## Milestone 3 — Laptop support
 
-- [ ] Identify the exact X51RL CPU and RAM configuration
+- [ ] Confirm exact CPU SKU and RAM capacity
 - [ ] Identify graphics, audio, Wi-Fi, Ethernet, and touchpad controllers
-- [ ] Add drivers only after the hardware IDs are known
-- [ ] Power management and battery reporting where hardware permits
+- [ ] Add drivers based on detected PCI/ACPI hardware IDs
+- [ ] Battery and power reporting where hardware permits
+- [ ] Suspend and resume where hardware permits
 
 ## Milestone 4 — User environment
 
 - [ ] Window and input system
 - [ ] File manager
 - [ ] Terminal
-- [ ] Application format and system API
+- [ ] Rust application format and system API
 - [ ] Settings application
+- [ ] Lightweight text editor
 
 ## Milestone 5 — RustOS Browser
 
 - [ ] Local HTML document viewer
-- [ ] HTML parsing
+- [ ] HTML and DOM
 - [ ] Basic CSS layout
+- [ ] Software page renderer
 - [ ] Network stack integration
 - [ ] HTTPS and certificate validation
 - [ ] JavaScript engine integration
 - [ ] Tabs, history, downloads, and browser settings
 
+## Milestone 6 — Rust Office
+
+- [ ] Shared document model and text editor
+- [ ] ODT/DOCX text document import/export
+- [ ] Spreadsheet and CSV support
+- [ ] XLSX import/export
+- [ ] Presentation editor
+- [ ] ODP/PPTX import/export
+- [ ] PDF viewer and export
+
 ## Compatibility policy
 
-The first target is this laptop and QEMU, not every PC. No driver, Wi-Fi support, modern website compatibility, or Windows application compatibility is considered implemented until it has been tested. The initial prototype must be run in QEMU before it is written to a physical disk.
+The first target is this laptop and QEMU, not every PC. No driver, Wi-Fi support, modern website compatibility, or Office-format compatibility is considered implemented until it has been tested. Boot from USB first; installation to the internal drive is a separate later milestone.
