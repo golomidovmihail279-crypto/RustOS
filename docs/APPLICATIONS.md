@@ -36,6 +36,16 @@ The suite will be developed as separate Rust applications sharing a document mod
 
 The first deliverable is a lightweight text/document editor. ODT/ODS/ODP and DOCX/XLSX/PPTX import/export will be added in stages. Exact compatibility with every Microsoft Office feature is not promised.
 
+## Raster — Windows compatibility
+
+Raster is a planned Rust-native runtime for selected Windows user-mode applications and games. It follows the broad goal of Proton, but it is not based on Proton or Wine and does not require Linux. It will load supported Windows PE programs and implement the Windows APIs they need on top of RustOS services.
+
+Raster will start with small x86_64 console applications, then basic Win32 GUI programs. Older games and multimedia APIs are later milestones. Its first graphics path will use software rendering because the target laptop's graphics hardware is old and not yet identified.
+
+Raster does not exist yet. It depends on RustOS user-mode processes, virtual memory, filesystem permissions, a window service, input, and eventually audio and networking. Windows kernel drivers, kernel anti-cheat drivers, and universal modern-game compatibility are explicitly out of scope.
+
+See [RASTER.md](RASTER.md) for the architecture, stages, and support limits.
+
 ## Development order
 
 1. Kernel boot and reliable framebuffer output.
@@ -45,3 +55,4 @@ The first deliverable is a lightweight text/document editor. ODT/ODS/ODP and DOC
 5. Desktop shell and basic text editor.
 6. Networking and browser.
 7. Spreadsheet and presentation applications.
+8. Raster PE loader, Windows API subset, and application compatibility.

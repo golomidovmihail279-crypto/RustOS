@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "apps/browser-core", "apps/office-core", "apps/sheets-core", "apps/input-core"]
+members = ["kernel", "apps/browser-core", "apps/office-core", "apps/sheets-core", "apps/input-core", "compat/raster-pe"]
 
 [package]
 name = "rustos"
