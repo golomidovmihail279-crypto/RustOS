@@ -23,9 +23,9 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 
 - [ ] Validate framebuffer output in QEMU and on X51RL
 - [ ] Physical memory manager
-- [ ] Interrupt descriptor table and exception handlers
-- [ ] Timer
-- [ ] PS/2 keyboard input
+- [x] Basic interrupt descriptor table and common exception handlers
+- [x] PIT timer at 100 Hz on the legacy 8259 PIC
+- [x] PS/2 keyboard IRQ input with a bounded lock-free scancode queue
 - [ ] Basic text console
 - [x] Initial read-only PCI device discovery and hardware ID report
 

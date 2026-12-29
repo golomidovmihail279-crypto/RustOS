@@ -13,8 +13,8 @@ Build tools and firmware remain external requirements: Rust compiler/linker tool
 ## Layers
 
 1. **Boot:** Legacy BIOS boot image using the Rust bootloader project.
-2. **Kernel:** no_std x86_64 kernel, memory management, interrupts, scheduler, and driver interfaces.
-3. **Hardware:** PCI enumeration, framebuffer, keyboard, storage, network, audio, ACPI, and power management.
+2. **Kernel:** no_std x86_64 kernel, bootstrap heap, IDT exception handlers, legacy PIC/PIT timer, keyboard IRQ queue, scheduler, and driver interfaces.
+3. **Hardware:** PCI enumeration, framebuffer, legacy 8259 PIC/PIT interrupts, PS/2 keyboard input, storage, network, audio, ACPI, and power management.
 4. **System services:** filesystem, networking, time, process isolation, IPC, and application loading.
 5. **Desktop:** software-rendered window manager, input handling, settings, file manager, and terminal.
 6. **Applications:** Rust browser and Rust office suite.

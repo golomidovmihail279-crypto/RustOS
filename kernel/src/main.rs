@@ -1,10 +1,12 @@
 #![no_std]
 #![no_main]
 #![feature(alloc_error_handler)]
+#![feature(abi_x86_interrupt)]
 
 extern crate alloc;
 
 mod framebuffer;
+mod interrupts;
 mod keyboard;
 mod memory;
 mod pci;
@@ -45,6 +47,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         None => false,
     };
 
+    let keyboard_ready = keyboard::enable_controller();
+    interrupts::init(keyboard_ready);
+
     let mut uart = serial();
 
     if let Some(output) = uart.as_mut() {
@@ -83,19 +88,24 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
         let pci_count = pci::report_devices(output);
         let _ = writeln!(output, "PCI functions found: {}", pci_count);
-        let _ = writeln!(output, "Keyboard: PS/2 polling enabled");
+        let _ = writeln!(
+            output,
+            "Keyboard: {}",
+            if keyboard_ready { "PS/2 IRQ enabled" } else { "controller unavailable" }
+        );
+        let _ = writeln!(output, "Timer: PIT {} Hz", 100);
         let _ = writeln!(output, "RUSTOS_READY");
     }
 
     let mut keyboard = keyboard::Ps2Keyboard::new();
     loop {
-        if let Some(event) = keyboard.poll() {
+        while let Some(event) = keyboard.poll() {
             if let Some(output) = uart.as_mut() {
                 let _ = keyboard::write_key_event(output, event);
             }
-        } else {
-            core::hint::spin_loop();
         }
+
+        interrupts::halt_until_interrupt();
     }
 }
 
