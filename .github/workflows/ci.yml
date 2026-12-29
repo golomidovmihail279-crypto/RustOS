@@ -18,10 +18,12 @@ jobs:
   build-and-boot:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out latest main source
-        uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Fetch SHA-256 Git repository
+        run: |
+          git init --object-format=sha256
+          git remote add origin https://github.com/golomidovmihail279-crypto/RustOS.git
+          git fetch --depth=1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
 
       - name: Install Rust nightly
         uses: dtolnay/rust-toolchain@nightly
