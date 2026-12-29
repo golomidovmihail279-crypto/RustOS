@@ -56,7 +56,7 @@ GitHub Actions runs the build, tests, and QEMU check on pushes and pull requests
 
 ## Planned: Raster
 
-Raster is the planned Rust-native Windows compatibility runtime for selected Windows applications and games. It will not embed Proton or Wine and will not depend on Linux. The first target is simple x86_64 console programs, followed by basic GUI applications; older games are a later milestone. Raster is in early development: its safe PE32/PE32+ parser inspects headers, sections, data directories, and bounded DLL import descriptors, but it cannot execute Windows programs yet. See [docs/RASTER.md](docs/RASTER.md).
+Raster is the planned Rust-native Windows compatibility runtime for selected Windows applications and games. It will not embed Proton or Wine and will not depend on Linux. The first target is simple x86_64 console programs, followed by basic GUI applications; older games are a later milestone. Raster is in early development: its safe PE32/PE32+ parser inspects headers, sections, data directories, DLL import descriptors, and imported function references by name or ordinal, but it cannot execute Windows programs yet. See [docs/RASTER.md](docs/RASTER.md).
 
 ## Current limitations
 
