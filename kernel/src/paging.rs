@@ -1,4 +1,7 @@
-use rustos_memory_core::FrameAllocator as RustOsFrameAllocator;
+use rustos_memory_core::{
+    FrameAllocator as RustOsFrameAllocator,
+    PhysicalFrame as RustOsPhysicalFrame,
+};
 use x86_64::registers::control::Cr3;
 use x86_64::structures::paging::{
     FrameAllocator as PagingFrameAllocator, Mapper, OffsetPageTable, Page, PageTable,
@@ -19,6 +22,9 @@ pub enum PagingError {
     PageMappingFailed,
     PageTranslationFailed,
     PageReadWriteFailed,
+    PageUnmappingFailed,
+    FrameRecycleFailed,
+    FrameReuseFailed,
 }
 
 /// Adapts the validated RustOS physical-frame source to x86_64's mapper API.
@@ -26,12 +32,28 @@ struct FrameAdapter<'a, 'b> {
     inner: &'a mut RustOsFrameAllocator<'b>,
 }
 
-// SAFETY: RustOS's allocator monotonically returns unique frames from memory
-// regions marked usable by the bootloader. It never returns a frame twice.
+// SAFETY: RustOS returns unique frames while they are allocated. A frame
+// can re-enter the pool only after the caller has unmapped it, flushed the TLB,
+// and satisfied the allocator's deallocation safety contract.
 unsafe impl PagingFrameAllocator<Size4KiB> for FrameAdapter<'_, '_> {
     fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
         let frame = self.inner.allocate()?;
         PhysFrame::from_start_address(PhysAddr::new(frame.start_address())).ok()
+    }
+}
+
+impl FrameAdapter<'_, '_> {
+    /// Returns an unmapped physical frame to the RustOS recycle list.
+    fn release_frame(
+        &mut self,
+        frame: PhysFrame<Size4KiB>,
+    ) -> Result<(), PagingError> {
+        let frame = RustOsPhysicalFrame::from_start_address(frame.start_address().as_u64())
+            .ok_or(PagingError::InvalidPhysicalFrame)?;
+
+        // SAFETY: callers invoke this only after removing the mapping and
+        // flushing its TLB entry; the frame is no longer referenced by the mapper.
+        unsafe { self.inner.deallocate(frame) }.map_err(|_| PagingError::FrameRecycleFailed)
     }
 }
 
@@ -109,6 +131,32 @@ pub fn initialize(
             return Err(PagingError::PageReadWriteFailed);
         }
     }
+
+    // Remove the test mapping and flush it before making the physical frame
+    // available for another allocation.
+    let (unmapped_frame, flush) = mapper
+        .unmap(probe_page)
+        .map_err(|_| PagingError::PageUnmappingFailed)?;
+    flush.flush();
+
+    adapter.release_frame(unmapped_frame)?;
+
+    if mapper.translate_addr(probe_page.start_address()).is_some() {
+        return Err(PagingError::PageUnmappingFailed);
+    }
+
+    // The just-released frame is pushed onto the recycle list, so the next
+    // allocation must return the same physical address.
+    let recycled_frame = adapter
+        .allocate_frame()
+        .ok_or(PagingError::FrameReuseFailed)?;
+    if recycled_frame.start_address() != target_frame.start_address() {
+        return Err(PagingError::FrameReuseFailed);
+    }
+
+    // The verification allocation was never mapped, so it can be returned
+    // immediately without any additional TLB invalidation.
+    adapter.release_frame(recycled_frame)?;
 
     Ok(())
 }
