@@ -1042,7 +1042,7 @@ mod formula_tests {
     fn reports_division_by_zero_and_unknown_functions() {
         let mut sheet = Sheet::new("Errors");
         set_formula(&mut sheet, 0, 0, "=10/0");
-        set_formula(&mut sheet, 0, 1, "=NOT_A_FUNCTION(1)");
+        set_formula(&mut sheet, 0, 1, "=MYSTERY(1)");
 
         assert_eq!(
             sheet.evaluate_cell(0, 0),
