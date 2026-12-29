@@ -5,6 +5,7 @@
 extern crate alloc;
 
 mod framebuffer;
+mod keyboard;
 mod memory;
 mod pci;
 
@@ -81,11 +82,16 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     let pci_count = pci::report_devices(&mut uart);
     let _ = writeln!(uart, "PCI functions found: {}", pci_count);
+    let _ = writeln!(uart, "Keyboard: PS/2 polling enabled");
     let _ = writeln!(uart, "RUSTOS_READY");
-    let _ = writeln!(uart, "Kernel idle.");
 
+    let mut keyboard = keyboard::Ps2Keyboard::new();
     loop {
-        x86_64::instructions::hlt();
+        if let Some(event) = keyboard.poll() {
+            let _ = keyboard::write_key_event(&mut uart, event);
+        } else {
+            core::hint::spin_loop();
+        }
     }
 }
 
