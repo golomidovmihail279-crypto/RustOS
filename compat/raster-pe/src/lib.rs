@@ -801,6 +801,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_more_import_descriptors_than_the_parser_limit() {
+        let mut file = valid_x64_pe();
+        file.resize(0x5200, 0);
+
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 8, 0x1000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 12, 20 * 1025);
+        put_u32(&mut file, OPTIONAL_OFFSET + 56, 0x6000);
+        put_u32(&mut file, SECTION_OFFSET + 8, 0x5000);
+        put_u32(&mut file, SECTION_OFFSET + 16, 0x5000);
+
+        let image = parse_pe(&file).unwrap();
+        assert_eq!(
+            image.import_descriptors(&file),
+            Err(PeError::InvalidImportTable)
+        );
+    }
+
+    #[test]
     fn rejects_an_import_table_without_a_terminator() {
         let mut file = pe_with_imports();
         put_u32(&mut file, OPTIONAL_OFFSET + 112 + 12, 20);
