@@ -2,6 +2,7 @@
 #![no_main]
 
 mod framebuffer;
+mod pci;
 
 use bootloader_api::info::MemoryRegionKind;
 use bootloader_api::{entry_point, BootInfo};
@@ -62,6 +63,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
     }
 
+    let pci_count = pci::report_devices(&mut uart);
+    let _ = writeln!(uart, "PCI functions found: {}", pci_count);
     let _ = writeln!(uart, "RUSTOS_READY");
     let _ = writeln!(uart, "Kernel idle.");
 
