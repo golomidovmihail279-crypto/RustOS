@@ -154,5 +154,9 @@ pub fn initialize(
         return Err(PagingError::FrameReuseFailed);
     }
 
+    // The verification allocation was never mapped, so it can be returned
+    // immediately without any additional TLB invalidation.
+    adapter.release_frame(recycled_frame)?;
+
     Ok(())
 }
