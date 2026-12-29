@@ -643,6 +643,7 @@ mod tests {
         let section_header = file[SECTION_OFFSET..SECTION_OFFSET + 40].to_vec();
         file[SECTION32_OFFSET..SECTION32_OFFSET + 40].copy_from_slice(&section_header);
 
+        put_u16(&mut file, PE_OFFSET + 4, 0x014C);
         put_u16(&mut file, PE_OFFSET + 4 + 16, 0xE0);
         put_u16(&mut file, OPTIONAL_OFFSET, 0x010B);
         put_u32(&mut file, OPTIONAL_OFFSET + 28, 0x0040_0000);
