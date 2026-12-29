@@ -978,6 +978,7 @@ fn parse_cell_reference(identifier: &str) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod formula_tests {
+    use alloc::string::ToString;
     use super::{CellValue, FormulaError, Sheet};
 
     fn set_number(sheet: &mut Sheet, row: usize, column: usize, value: f64) {
