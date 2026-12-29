@@ -12,7 +12,9 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 - COM1 serial diagnostics and usable-memory-map reporting.
 - Simple startup splash drawn through the bootloader framebuffer.
 - Read-only PCI device enumeration.
-- QEMU launcher and Rust-based QEMU boot smoke test.
+- Basic IDT exception handlers, legacy 8259 PIC remapping, and a 100 Hz PIT timer.
+- PS/2 keyboard IRQ input using a bounded lock-free scancode queue; the kernel idles with `sti; hlt`.
+- QEMU launcher and Rust-based QEMU smoke test that waits for the PIT interrupt counter to advance and checks PS/2 controller initialization.
 - Initial no_std Rust HTML tokenizer with unit tests.
 - Initial no_std Rust document model and text-edit operations with unit tests.
 - GitHub Actions build, unit-test, and QEMU boot-test workflow.
@@ -52,7 +54,7 @@ GitHub Actions runs the build, tests, and QEMU check on pushes and pull requests
 
 ## Current limitations
 
-The current kernel has no desktop, storage drivers, filesystem, network stack, Wi-Fi, sound, laptop power management, or user-mode process runtime. The browser core currently tokenizes a small HTML subset, builds a lightweight DOM, and applies a small subset of CSS; it is not a usable browser. The office core currently provides an editable document model; it is not a full word processor, spreadsheet, or presentation editor.
+The current kernel has no desktop, storage drivers, filesystem, network stack, Wi-Fi, sound, laptop power management, or user-mode process runtime. Interrupt support is currently limited to the legacy PIC/PIT and PS/2 keyboard; APIC, USB input, and a dedicated double-fault stack are not implemented. The browser core currently tokenizes a small HTML subset, builds a lightweight DOM, and applies a small subset of CSS; it is not a usable browser. The office core currently provides an editable document model; it is not a full word processor, spreadsheet, or presentation editor.
 
 Do not install this prototype on the laptop's internal drive or use it as your main operating system. First test it in QEMU and then boot from a USB drive without touching the existing Linux Mint installation. Internal-disk installation is a separate later milestone.
 
