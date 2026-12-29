@@ -71,6 +71,7 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 ## Milestone 6 — Rust Office
 
 - [x] Initial no_std document model and text-edit operations with unit tests
+- [x] Initial no_std spreadsheet workbook model and CSV import/export
 - [ ] Shared document model and visual text editor
 - [ ] ODT/DOCX text document import/export
 - [ ] Spreadsheet and CSV support
