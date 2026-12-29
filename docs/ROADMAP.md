@@ -23,7 +23,9 @@ RustOS is an experimental operating system with all first-party system and appli
 
 - [ ] Validate framebuffer output in QEMU and on X51RL
 - [x] Tested 4-KiB physical frame allocator core and boot memory-map validation
-- [ ] Connect physical frame allocation to page-table mapping, zeroing, and reclamation
+- [x] Enable bootloader physical-memory mapping and construct an OffsetPageTable
+- [x] Map and read/write one kernel-owned 4-KiB page using a unique physical frame
+- [ ] Complete virtual-memory management: address spaces, page faults, unmapping, reclamation, and user mappings
 - [x] Basic interrupt descriptor table and common exception handlers
 - [x] PIT timer at 100 Hz on the legacy 8259 PIC
 - [x] PS/2 keyboard IRQ input with a bounded lock-free scancode queue
