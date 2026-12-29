@@ -34,6 +34,9 @@ jobs:
       - name: Build RustOS and the BIOS image
         run: cargo build --release --package rustos
 
+      - name: Test Rust browser and office cores
+        run: cargo test --package rustos-browser-core --package rustos-office-core
+
       - name: Boot the kernel in QEMU
         run: cargo run --release --package rustos --bin qemu-smoke
 
