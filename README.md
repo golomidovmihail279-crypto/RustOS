@@ -14,7 +14,7 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 - Read-only PCI device enumeration.
 - Basic IDT exception handlers, legacy 8259 PIC remapping, and a 100 Hz PIT timer.
 - PS/2 keyboard IRQ input using a bounded lock-free scancode queue; the kernel idles with `sti; hlt`.
-- QEMU launcher and Rust-based QEMU smoke test that waits for the PIT interrupt counter to advance and checks PS/2 controller initialization.
+- QEMU launcher and Rust-based QEMU smoke test that waits for real PIT ticks and sends a simulated key through QMP to verify PS/2 IRQ delivery and Rust scancode decoding.
 - Initial no_std Rust HTML tokenizer with unit tests.
 - Initial no_std Rust document model and text-edit operations with unit tests.
 - GitHub Actions build, unit-test, and QEMU boot-test workflow.
