@@ -1,0 +1,9 @@
+[package]
+name = "rustos-sheets-core"
+version = "0.1.0"
+edition = "2024"
+description = "A small no_std spreadsheet model and CSV codec for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
