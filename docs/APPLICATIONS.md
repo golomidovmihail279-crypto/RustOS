@@ -4,6 +4,8 @@ All first-party applications are planned as Rust programs. They will use RustOS 
 
 ## Browser
 
+Implemented foundation: a no_std Rust HTML tokenizer in apps/browser-core, with tests for tags, text, comments, doctypes, attributes, void elements, and UTF-8 text. It is not yet a standards-complete parser and cannot fetch or display websites.
+
 The browser is a major project of its own. Its planned Rust components are:
 
 - HTTP and HTTPS networking, certificate validation, cookies, and cache.
@@ -16,6 +18,8 @@ The browser is a major project of its own. Its planned Rust components are:
 The first useful release will display local HTML and simple text pages. Full modern website compatibility is not a realistic first milestone. Complex sites depend on extensive JavaScript, CSS, fonts, media, storage, and browser APIs.
 
 ## Office suite
+
+Implemented foundation: a no_std Rust document model in apps/office-core, with paragraph/heading blocks and safe UTF-8 text insertion/removal operations. It has unit tests, but no visual editor or file-format support yet.
 
 The suite will be developed as separate Rust applications sharing a document model and UI toolkit:
 
