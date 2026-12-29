@@ -86,7 +86,9 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 Raster is a planned Rust-native Windows user-mode compatibility runtime. It is not implemented yet and does not reuse Proton/Wine or a Linux kernel.
 
 - [x] Define the Rust-only architecture and compatibility limits
-- [ ] PE file inspection and validation
+- [x] Initial PE32/PE32+ header and section inspection in Rust
+- [ ] Import/export tables and relocation parsing
+- [ ] Broader malformed-file and fuzz testing
 - [ ] User-mode PE loader for x86_64 applications
 - [ ] Essential Windows process, memory, console, and file APIs
 - [ ] Basic Win32 GUI and GDI software rendering

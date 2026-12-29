@@ -46,15 +46,15 @@ Run the automated boot check (QEMU must be installed):
 
     cargo run --release --package rustos --bin qemu-smoke
 
-Run unit tests for the browser and office foundations:
+Run unit tests for the browser, office, input, and Raster PE-parser foundations:
 
-    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core
+    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package raster-pe
 
 GitHub Actions runs the build, tests, and QEMU check on pushes and pull requests. A successful run uploads the BIOS image as a short-lived workflow artifact.
 
 ## Planned: Raster
 
-Raster is the planned Rust-native Windows compatibility runtime for selected Windows applications and games. It will not embed Proton or Wine and will not depend on Linux. The first target is simple x86_64 console programs, followed by basic GUI applications; older games are a later milestone. Raster is not implemented yet. See [docs/RASTER.md](docs/RASTER.md).
+Raster is the planned Rust-native Windows compatibility runtime for selected Windows applications and games. It will not embed Proton or Wine and will not depend on Linux. The first target is simple x86_64 console programs, followed by basic GUI applications; older games are a later milestone. Raster is in early development: its safe PE header/section parser exists, but it cannot execute Windows programs yet. See [docs/RASTER.md](docs/RASTER.md).
 
 ## Current limitations
 

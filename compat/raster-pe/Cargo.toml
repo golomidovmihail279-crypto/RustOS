@@ -1,0 +1,11 @@
+[package]
+name = "raster-pe"
+version = "0.1.0"
+edition = "2024"
+description = "Safe parser for Windows Portable Executable files used by Raster"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
