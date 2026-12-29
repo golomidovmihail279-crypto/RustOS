@@ -81,6 +81,23 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 - [ ] ODP/PPTX import/export
 - [ ] PDF viewer and export
 
+## Milestone 7 — Raster Windows compatibility
+
+Raster is a planned Rust-native Windows user-mode compatibility runtime. It is not implemented yet and does not reuse Proton/Wine or a Linux kernel.
+
+- [x] Define the Rust-only architecture and compatibility limits
+- [ ] PE file inspection and validation
+- [ ] User-mode PE loader for x86_64 applications
+- [ ] Essential Windows process, memory, console, and file APIs
+- [ ] Basic Win32 GUI and GDI software rendering
+- [ ] Keyboard and mouse integration
+- [ ] Audio and networking API subsets
+- [ ] Older game graphics interfaces
+- [ ] Investigate 32-bit x86 support
+- [ ] Publish tested per-application compatibility results
+
+Raster depends on process isolation, virtual memory, filesystem permissions, a desktop/window service, and relevant device services. Windows kernel drivers and universal compatibility with modern games are not target promises. See [RASTER.md](RASTER.md).
+
 ## Compatibility policy
 
 The first target is this laptop and QEMU, not every PC. No driver, Wi-Fi support, modern website compatibility, or Office-format compatibility is considered implemented until it has been tested. Boot from USB first; installation to the internal drive is a separate later milestone.

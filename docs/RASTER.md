@@ -1,0 +1,103 @@
+# Raster — Windows application compatibility
+
+**Status: planned. No executable compatibility code has been implemented yet.**
+
+Raster is the planned RustOS compatibility runtime for running selected Windows user-mode applications and games directly on RustOS.
+
+The goal is similar to the user-facing purpose of Steam Proton: make selected Windows programs usable on a non-Windows operating system. The implementation is different: Raster will be written for RustOS in Rust. It will not be a Proton or Wine port and will not depend on a Linux kernel.
+
+Raster is a compatibility layer, not a copy of Windows and not a virtual machine. It will provide the Windows executable format and API behaviour that supported applications need, implemented on top of RustOS services.
+
+## Design rules
+
+- All Raster-owned code is written in Rust.
+- Windows applications run as isolated user-mode processes.
+- Windows API support is implemented incrementally and documented.
+- Unsupported APIs must fail clearly; they must not silently pretend to work.
+- Raster must not require Vulkan or a modern GPU for its first milestones.
+- Raster must not load Windows kernel drivers.
+- Applications receive only the filesystem, network, input, and device access allowed by RustOS security policy.
+- Compatibility is reported per application and version, not advertised as universal.
+
+## Planned components
+
+| Component | Responsibility |
+| --- | --- |
+| raster-loader | Validate PE files, map executable sections, resolve imports, apply relocations, and start supported processes. |
+| raster-nt | Provide the required user-mode process, thread, memory, handle, timing, and synchronization behaviour. |
+| raster-win32 | Implement selected Windows APIs, initially a small ntdll/kernel32 subset, then selected user32, gdi32, and other APIs. |
+| raster-files | Map Windows paths and file operations onto the RustOS filesystem with permission checks. |
+| raster-gui | Translate supported window, drawing, keyboard, and mouse operations into RustOS desktop services. |
+| raster-audio | Provide selected WinMM and DirectSound-style audio operations through the RustOS audio service. |
+| raster-net | Provide a documented subset of Winsock on top of the RustOS network stack. |
+| raster-graphics | Start with software-rendered GDI-style drawing; later investigate DirectDraw and selected older Direct3D interfaces. |
+
+These are architectural boundaries, not existing crates or completed features.
+
+## Development stages
+
+### R0 — Specification and test corpus
+- [x] Define Raster as a Rust-native compatibility project, separate from Proton/Wine.
+- [ ] Define supported PE variants and a versioned API support table.
+- [ ] Prepare small, redistributable test applications with source code.
+
+### R1 — PE inspection
+- [ ] Build a safe PE header and section parser.
+- [ ] Validate file bounds, offsets, imports, relocations, and architecture.
+- [ ] Add malformed-file and fuzz-style parser tests.
+- [ ] Add a host-side inspection tool before executable loading exists.
+
+### R2 — First executable process
+- [ ] Finish RustOS user-mode process isolation and virtual memory.
+- [ ] Implement the first PE loader for x86_64 user applications.
+- [ ] Add a minimal process entry point and clean exit path.
+- [ ] Run a small test program that does not require a graphical interface.
+
+### R3 — Console applications
+- [ ] Implement essential process, memory, clock, and error APIs.
+- [ ] Implement basic standard input/output and console operations.
+- [ ] Implement file access through RustOS permission checks.
+- [ ] Implement basic threads and synchronization primitives.
+
+### R4 — Windowed applications
+- [ ] Implement a small user32 window and message subset.
+- [ ] Implement basic gdi32 drawing with the RustOS software renderer.
+- [ ] Connect keyboard, mouse, and window focus.
+- [ ] Run simple native Windows GUI test programs.
+
+### R5 — Older games and multimedia
+- [ ] Add basic audio playback and timing APIs.
+- [ ] Add game input support.
+- [ ] Investigate DirectDraw and selected older Direct3D interfaces.
+- [ ] Prefer software rendering and optional hardware backends.
+
+### R6 — Networking and broader compatibility
+- [ ] Add a tested Winsock subset.
+- [ ] Add selected additional Win32 APIs based on real application traces.
+- [ ] Build per-application compatibility profiles and readable diagnostics.
+- [ ] Publish a tested application compatibility list.
+
+### R7 — 32-bit and broader game support
+- [ ] Investigate 32-bit x86 process support.
+- [ ] Add additional graphics APIs only when the hardware and driver model justify them.
+- [ ] Evaluate application performance and memory usage on the target laptop.
+
+## Important limits
+
+A Windows executable will not run merely because a PE loader exists. Applications can depend on thousands of API calls, Windows-specific behaviours, graphics interfaces, codecs, fonts, networking, and third-party libraries. Each supported feature must be implemented and tested.
+
+The first target is simple x86_64 console programs, then basic GUI applications. Older games are a later goal. Newer games may require advanced DirectX versions, GPU features, anti-cheat systems, DRM, or Windows kernel drivers. Raster will not promise compatibility with those systems, and Windows kernel drivers are outside its scope.
+
+The ASUS X51RL is old hardware and its exact GPU and RAM are not confirmed. The first graphics backend will therefore be software rendering. A Vulkan-based translation path must not be a requirement for Raster to start.
+
+## Dependencies
+
+Raster implementation begins after RustOS has:
+- user-mode processes and virtual memory;
+- a working filesystem and file permissions;
+- a basic desktop/window service;
+- keyboard and mouse input services;
+- an audio service before audio compatibility is claimed;
+- a documented application and system-call interface.
+
+Until those foundations exist, Raster remains a design and test-planning milestone.

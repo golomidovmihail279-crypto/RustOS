@@ -17,11 +17,12 @@ Build tools and firmware remain external requirements: Rust compiler/linker tool
 3. **Hardware:** PCI enumeration, framebuffer, legacy 8259 PIC/PIT interrupts, PS/2 keyboard input, storage, network, audio, ACPI, and power management.
 4. **System services:** filesystem, networking, time, process isolation, IPC, and application loading.
 5. **Desktop:** software-rendered window manager, input handling, settings, file manager, and terminal.
-6. **Applications:** Rust browser and Rust office suite.
+6. **Compatibility runtime:** Raster, a planned Rust-native Windows user-mode compatibility layer. It is not implemented and does not embed Proton, Wine, or a Linux kernel.
+7. **Applications:** Rust browser, Rust office suite, and supported Windows programs through Raster.
 
 ## Resource policy
 
-The hardware is old and the RAM capacity is unknown. The first UI and browser renderer will use software rendering. GPU acceleration is optional, not required. The system should stay usable with little RAM and must avoid starting a browser background process until the user opens it.
+The hardware is old and the RAM capacity is unknown. The first UI, browser renderer, and Raster graphics backend will use software rendering. GPU acceleration is optional, not required. The system should stay usable with little RAM and must avoid starting a browser background process until the user opens it.
 
 ## Safety and compatibility
 

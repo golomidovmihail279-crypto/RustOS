@@ -52,10 +52,14 @@ Run unit tests for the browser and office foundations:
 
 GitHub Actions runs the build, tests, and QEMU check on pushes and pull requests. A successful run uploads the BIOS image as a short-lived workflow artifact.
 
+## Planned: Raster
+
+Raster is the planned Rust-native Windows compatibility runtime for selected Windows applications and games. It will not embed Proton or Wine and will not depend on Linux. The first target is simple x86_64 console programs, followed by basic GUI applications; older games are a later milestone. Raster is not implemented yet. See [docs/RASTER.md](docs/RASTER.md).
+
 ## Current limitations
 
 The current kernel has no desktop, storage drivers, filesystem, network stack, Wi-Fi, sound, laptop power management, or user-mode process runtime. Interrupt support is currently limited to the legacy PIC/PIT and PS/2 keyboard; APIC, USB input, and a dedicated double-fault stack are not implemented. The browser core currently tokenizes a small HTML subset, builds a lightweight DOM, and applies a small subset of CSS; it is not a usable browser. The office core currently provides an editable document model; it is not a full word processor, spreadsheet, or presentation editor.
 
 Do not install this prototype on the laptop's internal drive or use it as your main operating system. First test it in QEMU and then boot from a USB drive without touching the existing Linux Mint installation. Internal-disk installation is a separate later milestone.
 
-See docs/ARCHITECTURE.md, docs/APPLICATIONS.md, and docs/ROADMAP.md.
+See docs/ARCHITECTURE.md, docs/APPLICATIONS.md, docs/ROADMAP.md, and docs/RASTER.md.
