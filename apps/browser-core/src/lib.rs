@@ -312,3 +312,232 @@ mod tests {
         );
     }
 }
+
+
+/// A node in the lightweight HTML document tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DomNode<'a> {
+    Element(Element<'a>),
+    Text(&'a str),
+    Comment(&'a str),
+}
+
+/// An HTML element with borrowed source names and attributes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Element<'a> {
+    pub name: &'a str,
+    pub attributes: Vec<Attribute<'a>>,
+    pub children: Vec<DomNode<'a>>,
+}
+
+impl<'a> Element<'a> {
+    pub fn attribute(&self, name: &str) -> Option<&'a str> {
+        self.attributes
+            .iter()
+            .find(|attribute| attribute.name.eq_ignore_ascii_case(name))
+            .map(|attribute| attribute.value)
+    }
+
+    pub fn text_content(&self) -> alloc::string::String {
+        let mut output = alloc::string::String::new();
+        append_text(&self.children, &mut output);
+        output
+    }
+}
+
+/// A parsed HTML document. This intentionally supports a small, safe subset.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HtmlDocument<'a> {
+    pub children: Vec<DomNode<'a>>,
+}
+
+impl<'a> HtmlDocument<'a> {
+    pub fn parse(source: &'a str) -> Self {
+        let tokens = tokenize(source);
+        let mut document = Self::default();
+        let mut open_elements: Vec<Element<'a>> = Vec::new();
+
+        for token in tokens {
+            match token {
+                HtmlToken::Text(text) => {
+                    if !text.is_empty() {
+                        append_node(
+                            &mut document.children,
+                            &mut open_elements,
+                            DomNode::Text(text),
+                        );
+                    }
+                }
+                HtmlToken::Comment(text) => append_node(
+                    &mut document.children,
+                    &mut open_elements,
+                    DomNode::Comment(text),
+                ),
+                HtmlToken::Doctype(_) => {}
+                HtmlToken::StartTag {
+                    name,
+                    attributes,
+                    self_closing,
+                } => {
+                    let element = Element {
+                        name,
+                        attributes,
+                        children: Vec::new(),
+                    };
+
+                    if self_closing {
+                        append_node(
+                            &mut document.children,
+                            &mut open_elements,
+                            DomNode::Element(element),
+                        );
+                    } else {
+                        open_elements.push(element);
+                    }
+                }
+                HtmlToken::EndTag { name } => {
+                    let Some(match_index) = open_elements
+                        .iter()
+                        .rposition(|element| element.name.eq_ignore_ascii_case(name))
+                    else {
+                        continue;
+                    };
+
+                    let mut descendants = Vec::new();
+                    while open_elements.len() > match_index + 1 {
+                        if let Some(descendant) = open_elements.pop() {
+                            descendants.push(descendant);
+                        }
+                    }
+
+                    let Some(mut matching_element) = open_elements.pop() else {
+                        continue;
+                    };
+
+                    while let Some(descendant) = descendants.pop() {
+                        matching_element
+                            .children
+                            .push(DomNode::Element(descendant));
+                    }
+
+                    append_node(
+                        &mut document.children,
+                        &mut open_elements,
+                        DomNode::Element(matching_element),
+                    );
+                }
+            }
+        }
+
+        // Close any remaining elements at end-of-file.
+        while let Some(element) = open_elements.pop() {
+            append_node(
+                &mut document.children,
+                &mut open_elements,
+                DomNode::Element(element),
+            );
+        }
+
+        document
+    }
+
+    pub fn text_content(&self) -> alloc::string::String {
+        let mut output = alloc::string::String::new();
+        append_text(&self.children, &mut output);
+        output
+    }
+
+    pub fn first_element(&self, name: &str) -> Option<&Element<'a>> {
+        find_element(&self.children, name)
+    }
+}
+
+fn append_node<'a>(
+    roots: &mut Vec<DomNode<'a>>,
+    open_elements: &mut Vec<Element<'a>>,
+    node: DomNode<'a>,
+) {
+    if let Some(parent) = open_elements.last_mut() {
+        parent.children.push(node);
+    } else {
+        roots.push(node);
+    }
+}
+
+fn append_text(nodes: &[DomNode<'_>], output: &mut alloc::string::String) {
+    for node in nodes {
+        match node {
+            DomNode::Text(text) => output.push_str(text),
+            DomNode::Element(element) => append_text(&element.children, output),
+            DomNode::Comment(_) => {}
+        }
+    }
+}
+
+fn find_element<'a>(
+    nodes: &'a [DomNode<'a>],
+    wanted: &str,
+) -> Option<&'a Element<'a>> {
+    for node in nodes {
+        if let DomNode::Element(element) = node {
+            if element.name.eq_ignore_ascii_case(wanted) {
+                return Some(element);
+            }
+
+            if let Some(found) = find_element(&element.children, wanted) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod dom_tests {
+    use super::{DomNode, HtmlDocument};
+
+    #[test]
+    fn builds_nested_document_tree() {
+        let document = HtmlDocument::parse(
+            "<main><h1>Title</h1><p>Hello <b>Rust</b></p></main>",
+        );
+
+        assert_eq!(document.text_content(), "TitleHello Rust");
+
+        let main = document.first_element("main").unwrap();
+        assert_eq!(main.children.len(), 2);
+
+        let paragraph = main.children.iter().find_map(|node| match node {
+            DomNode::Element(element) if element.name == "p" => Some(element),
+            _ => None,
+        }).unwrap();
+
+        assert_eq!(paragraph.text_content(), "Hello Rust");
+    }
+
+    #[test]
+    fn keeps_void_elements_as_children() {
+        let document = HtmlDocument::parse("<div>A<br>B</div>");
+        let div = document.first_element("div").unwrap();
+
+        assert_eq!(div.children.len(), 3);
+        assert!(matches!(
+            &div.children[1],
+            DomNode::Element(element) if element.name == "br"
+        ));
+    }
+
+    #[test]
+    fn finds_attributes_case_insensitively() {
+        let document = HtmlDocument::parse(r#"<a HREF="/help">Help</a>"#);
+        let link = document.first_element("a").unwrap();
+
+        assert_eq!(link.attribute("href"), Some("/help"));
+    }
+
+    #[test]
+    fn ignores_unmatched_end_tags() {
+        let document = HtmlDocument::parse("</unknown><p>Safe</p>");
+        assert_eq!(document.text_content(), "Safe");
+    }
+}
