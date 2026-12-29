@@ -32,8 +32,9 @@ struct FrameAdapter<'a, 'b> {
     inner: &'a mut RustOsFrameAllocator<'b>,
 }
 
-// SAFETY: RustOS's allocator monotonically returns unique frames from memory
-// regions marked usable by the bootloader. It never returns a frame twice.
+// SAFETY: RustOS returns unique frames while they are allocated. A frame
+// can re-enter the pool only after the caller has unmapped it, flushed the TLB,
+// and satisfied the allocator's deallocation safety contract.
 unsafe impl PagingFrameAllocator<Size4KiB> for FrameAdapter<'_, '_> {
     fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
         let frame = self.inner.allocate()?;
