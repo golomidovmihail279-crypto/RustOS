@@ -45,7 +45,9 @@ The first implemented crate is `raster-pe`, a safe no_std PE inspection library.
 - [x] Build a safe PE32/PE32+ header and section parser in Rust.
 - [x] Validate header and section bounds, alignments, machine type, and architecture metadata.
 - [x] Add unit tests for valid x86/x86_64 headers and malformed input.
-- [x] Parse the import descriptor table and bounded DLL names.\n- [x] Parse imported function references by name or ordinal for x86 and x86_64.\n- [ ] Parse exports and base relocations.
+- [x] Parse the import descriptor table and bounded DLL names.
+- [x] Parse imported function references by name or ordinal for x86 and x86_64.
+- [ ] Parse exports and base relocations.
 - [ ] Add fuzz-style parser tests.
 - [ ] Add a host-side inspection tool before executable loading exists.
 
