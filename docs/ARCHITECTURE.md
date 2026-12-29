@@ -6,9 +6,9 @@ The first target is the ASUS X51RL, a Legacy BIOS-era x86 laptop. The CPU family
 
 ## Rust-only project rule
 
-All RustOS-owned system and application logic is written in Rust. The project will not embed Chromium, WebKit, Gecko, LibreOffice, or another large non-Rust application as a shortcut.
+Every first-party RustOS component is implemented in Rust: the kernel, drivers, system services, desktop, browser, office suite, and Raster. We will not add C, C++, or standalone assembly source files, and will not embed Chromium, WebKit, Gecko, Wine, Proton, or LibreOffice as a shortcut. Low-level CPU instructions may use inline assembly inside Rust source when the architecture requires it.
 
-Build tools and firmware remain external requirements: Rust compiler/linker tooling, QEMU for tests, laptop firmware, and device firmware are not part of RustOS application code. Hardware protocols and formats will be implemented in Rust where practical.
+Build tools and firmware remain external requirements: Rust compiler/linker tooling, QEMU for tests, laptop firmware, and device firmware are not part of RustOS application code. Hardware protocols, drivers, parsers, and application logic that we implement will be Rust.
 
 ## Layers
 

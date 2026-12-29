@@ -1,6 +1,6 @@
 # Raster — Windows application compatibility
 
-**Status: early development. A safe PE header and section parser exists; no Windows program can be executed yet.**
+**Status: early development. A safe PE32/PE32+ parser can inspect headers, sections, data directories, and bounded DLL import descriptors; no Windows program can be executed yet.**
 
 Raster is the planned RustOS compatibility runtime for running selected Windows user-mode applications and games directly on RustOS.
 
@@ -32,7 +32,7 @@ Raster is a compatibility layer, not a copy of Windows and not a virtual machine
 | raster-net | Provide a documented subset of Winsock on top of the RustOS network stack. |
 | raster-graphics | Start with software-rendered GDI-style drawing; later investigate DirectDraw and selected older Direct3D interfaces. |
 
-The first implemented crate is `raster-pe`, a safe no_std PE header/section parser. It is an inspection library only: it does not load, map, or execute Windows programs. Other listed components are architectural boundaries, not existing crates or completed features.
+The first implemented crate is `raster-pe`, a safe no_std PE inspection library. It validates PE32/PE32+ headers and section metadata, reads data-directory entries, maps checked RVAs to file-backed data, and extracts bounded DLL import descriptors. It does not map an image into memory, resolve imported functions, or execute Windows programs. Other listed components are architectural boundaries, not existing crates or completed features.
 
 ## Development stages
 
@@ -45,7 +45,7 @@ The first implemented crate is `raster-pe`, a safe no_std PE header/section pars
 - [x] Build a safe PE32/PE32+ header and section parser in Rust.
 - [x] Validate header and section bounds, alignments, machine type, and architecture metadata.
 - [x] Add unit tests for valid x86/x86_64 headers and malformed input.
-- [ ] Parse import tables, relocations, and exports.
+- [x] Parse the import descriptor table and bounded DLL names.\n- [ ] Parse imported symbols by name/ordinal, exports, and base relocations.
 - [ ] Add fuzz-style parser tests.
 - [ ] Add a host-side inspection tool before executable loading exists.
 
