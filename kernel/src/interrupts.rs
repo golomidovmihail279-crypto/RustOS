@@ -11,7 +11,7 @@ const SLAVE_PIC_DATA: u16 = 0xA1;
 
 const TIMER_VECTOR: u8 = 32;
 const KEYBOARD_VECTOR: u8 = 33;
-const TIMER_FREQUENCY_HZ: u32 = 100;
+pub const TIMER_FREQUENCY_HZ: u32 = 100;
 const PIT_INPUT_HZ: u32 = 1_193_182;
 
 static TICKS: AtomicU64 = AtomicU64::new(0);

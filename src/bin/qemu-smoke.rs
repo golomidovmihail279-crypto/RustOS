@@ -5,6 +5,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const BOOT_MARKER: &str = "RUSTOS_READY";
+const KEYBOARD_MARKER: &str = "Keyboard: PS/2 IRQ enabled";
+const TIMER_MARKER: &str = "RUSTOS_TIMER_READY";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn main() -> ExitCode {
@@ -52,15 +54,24 @@ fn main() -> ExitCode {
     });
 
     let started = Instant::now();
-    let mut booted = false;
+    let mut kernel_ready = false;
+    let mut keyboard_ready = false;
+    let mut timer_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
         let remaining = BOOT_TIMEOUT.saturating_sub(started.elapsed());
         match receiver.recv_timeout(remaining.min(Duration::from_millis(250))) {
             Ok(Ok(line)) => {
                 println!("{line}");
+
                 if line.contains(BOOT_MARKER) {
-                    booted = true;
+                    kernel_ready = true;
+                }
+                if line.contains(KEYBOARD_MARKER) {
+                    keyboard_ready = true;
+                }
+                if line.contains(TIMER_MARKER) {
+                    timer_ready = true;
                     break;
                 }
             }
@@ -69,7 +80,7 @@ fn main() -> ExitCode {
                 break;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                eprintln!("QEMU closed its serial output before the boot marker appeared.");
+                eprintln!("QEMU closed its serial output before all readiness markers appeared.");
                 break;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -85,13 +96,16 @@ fn main() -> ExitCode {
     let _ = child.wait();
     let _ = reader.join();
 
-    if booted {
-        println!("RustOS QEMU boot smoke test: PASSED");
+    if kernel_ready && keyboard_ready && timer_ready {
+        println!("RustOS QEMU boot, keyboard-controller, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS did not emit {BOOT_MARKER} within {} seconds.",
-            BOOT_TIMEOUT.as_secs()
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, timer IRQ: {}).",
+            BOOT_TIMEOUT.as_secs(),
+            kernel_ready,
+            keyboard_ready,
+            timer_ready
         );
         ExitCode::FAILURE
     }

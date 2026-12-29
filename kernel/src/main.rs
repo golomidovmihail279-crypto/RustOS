@@ -93,16 +93,26 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             "Keyboard: {}",
             if keyboard_ready { "PS/2 IRQ enabled" } else { "controller unavailable" }
         );
-        let _ = writeln!(output, "Timer: PIT {} Hz", 100);
+        let _ = writeln!(output, "Timer: PIT {} Hz", interrupts::TIMER_FREQUENCY_HZ);
         let _ = writeln!(output, "RUSTOS_READY");
     }
 
     let mut keyboard = keyboard::Ps2Keyboard::new();
+    let mut timer_reported = false;
+
     loop {
         while let Some(event) = keyboard.poll() {
             if let Some(output) = uart.as_mut() {
                 let _ = keyboard::write_key_event(output, event);
             }
+        }
+
+        let tick_count = interrupts::ticks();
+        if !timer_reported && tick_count >= 10 {
+            if let Some(output) = uart.as_mut() {
+                let _ = writeln!(output, "RUSTOS_TIMER_READY ticks={tick_count}");
+            }
+            timer_reported = true;
         }
 
         interrupts::halt_until_interrupt();
