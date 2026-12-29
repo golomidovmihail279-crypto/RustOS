@@ -87,8 +87,8 @@ impl SectionHeader {
 
 /// Validated metadata from a PE32 or PE32+ file.
 ///
-/// Parsing does not execute the file, map it into memory, resolve imports,
-/// or make any assumptions about Windows API availability.
+/// Parsing does not execute the file, map it into memory, bind imported
+/// functions to RustOS APIs, or assume Windows API availability.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeImage {
     pub architecture: PeArchitecture,
@@ -173,6 +173,8 @@ impl PeImage {
     ) -> Result<Vec<PeImportDescriptor<'a>>, PeError> {
         const IMPORT_DIRECTORY_INDEX: usize = 1;
         const IMPORT_DESCRIPTOR_SIZE: usize = 20;
+        const MAX_IMPORT_DESCRIPTORS: usize = 1024;
+        const MAX_DLL_NAME_BYTES: usize = 4096;
 
         let Some(directory) = self.data_directories.get(IMPORT_DIRECTORY_INDEX) else {
             return Ok(Vec::new());
@@ -188,12 +190,19 @@ impl PeImage {
             return Err(PeError::InvalidImportTable);
         }
 
+        let descriptor_count = usize::try_from(directory.size)
+            .map_err(|_| PeError::InvalidImportTable)?
+            / IMPORT_DESCRIPTOR_SIZE;
+        if descriptor_count > MAX_IMPORT_DESCRIPTORS {
+            return Err(PeError::InvalidImportTable);
+        }
+
         let table = self
             .rva_to_file_slice(file, directory.virtual_address)?
             .get(..usize::try_from(directory.size).map_err(|_| PeError::InvalidImportTable)?)
             .ok_or(PeError::InvalidImportTable)?;
 
-        let mut imports = Vec::new();
+        let mut imports = Vec::with_capacity(descriptor_count.saturating_sub(1));
         let mut terminated = false;
 
         for descriptor in table.chunks_exact(IMPORT_DESCRIPTOR_SIZE) {
@@ -220,6 +229,7 @@ impl PeImage {
             let name_region = self.rva_to_file_slice(file, name_rva)?;
             let name_end = name_region
                 .iter()
+                .take(MAX_DLL_NAME_BYTES + 1)
                 .position(|byte| *byte == 0)
                 .ok_or(PeError::InvalidImportTable)?;
             if name_end == 0 {
@@ -252,6 +262,7 @@ impl PeImage {
     ) -> Result<Vec<PeImportedSymbol<'a>>, PeError> {
         const MAX_SYMBOLS_PER_DLL: usize = 4096;
         const MAX_TOTAL_SYMBOLS: usize = 16384;
+        const MAX_IMPORT_NAME_BYTES: usize = 4096;
 
         let descriptors = self.import_descriptors(file)?;
         let mut symbols = Vec::new();
@@ -310,6 +321,7 @@ impl PeImage {
                         .ok_or(PeError::InvalidImportThunk)?;
                     let name_end = name_region
                         .iter()
+                        .take(MAX_IMPORT_NAME_BYTES + 1)
                         .position(|byte| *byte == 0)
                         .ok_or(PeError::InvalidImportThunk)?;
                     if name_end == 0 {
