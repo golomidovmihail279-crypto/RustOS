@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: rustos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -14,8 +18,10 @@ jobs:
   build-and-boot:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out source
+      - name: Check out latest main source
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Install Rust nightly
         uses: dtolnay/rust-toolchain@nightly
