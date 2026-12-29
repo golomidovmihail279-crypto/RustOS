@@ -797,23 +797,33 @@ fn parse_px(value: &str) -> Option<u16> {
 }
 
 fn parse_color(value: &str) -> Option<Color> {
-    let named = match value.to_ascii_lowercase().as_str() {
-        "black" => return Some(Color { red: 0, green: 0, blue: 0 }),
-        "white" => return Some(Color { red: 255, green: 255, blue: 255 }),
-        "red" => return Some(Color { red: 255, green: 0, blue: 0 }),
-        "green" => return Some(Color { red: 0, green: 128, blue: 0 }),
-        "blue" => return Some(Color { red: 0, green: 0, blue: 255 }),
-        "gray" | "grey" => return Some(Color { red: 128, green: 128, blue: 128 }),
-        _ => value.strip_prefix('#')?,
-    };
+    if value.eq_ignore_ascii_case("black") {
+        return Some(Color { red: 0, green: 0, blue: 0 });
+    }
+    if value.eq_ignore_ascii_case("white") {
+        return Some(Color { red: 255, green: 255, blue: 255 });
+    }
+    if value.eq_ignore_ascii_case("red") {
+        return Some(Color { red: 255, green: 0, blue: 0 });
+    }
+    if value.eq_ignore_ascii_case("green") {
+        return Some(Color { red: 0, green: 128, blue: 0 });
+    }
+    if value.eq_ignore_ascii_case("blue") {
+        return Some(Color { red: 0, green: 0, blue: 255 });
+    }
+    if value.eq_ignore_ascii_case("gray") || value.eq_ignore_ascii_case("grey") {
+        return Some(Color { red: 128, green: 128, blue: 128 });
+    }
 
-    if named.len() != 6 {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
 
-    let red = u8::from_str_radix(&named[0..2], 16).ok()?;
-    let green = u8::from_str_radix(&named[2..4], 16).ok()?;
-    let blue = u8::from_str_radix(&named[4..6], 16).ok()?;
+    let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
 
     Some(Color { red, green, blue })
 }
