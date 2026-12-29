@@ -1026,14 +1026,14 @@ mod tests {
         put_u32(&mut file, 0x240, 0x1180);
         put_u32(&mut file, 0x244, 0x1060);
         put_u16(&mut file, 0x250, 0);
-        file[0x260..0x267].copy_from_slice(b"RustFn\\0");
+        file[0x260..0x267].copy_from_slice(b"RustFn\0");
         file
     }
 
     fn pe_with_forwarded_exports() -> alloc::vec::Vec<u8> {
         let mut file = pe_with_exports();
         put_u32(&mut file, 0x240, 0x1080);
-        file[0x280..0x28E].copy_from_slice(b"KERNEL32.Beep\\0");
+        file[0x280..0x28E].copy_from_slice(b"KERNEL32.Beep\0");
         file
     }
 
@@ -1129,7 +1129,7 @@ mod tests {
         put_u32(&mut file, 0x248, 0x1068);
         put_u16(&mut file, 0x250, 0);
         put_u16(&mut file, 0x252, 0);
-        file[0x268..0x272].copy_from_slice(b"RustAlias\\0");
+        file[0x268..0x272].copy_from_slice(b"RustAlias\0");
 
         let image = parse_pe(&file).unwrap();
         let exports = image.export_symbols(&file).unwrap();
