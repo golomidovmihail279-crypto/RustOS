@@ -35,6 +35,14 @@ pub struct PhysicalFrame {
 }
 
 impl PhysicalFrame {
+    /// Constructs a frame handle from an aligned physical address.
+    pub fn from_start_address(start_address: u64) -> Option<Self> {
+        if start_address % PAGE_SIZE != 0 || start_address.checked_add(PAGE_SIZE).is_none() {
+            return None;
+        }
+        Some(Self { start_address })
+    }
+
     pub const fn start_address(self) -> u64 {
         self.start_address
     }
@@ -42,6 +50,16 @@ impl PhysicalFrame {
     pub const fn end_address(self) -> u64 {
         self.start_address + PAGE_SIZE
     }
+}
+
+/// Errors returned when a frame is returned to the allocator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameDeallocationError {
+    InvalidFrameAddress,
+    FrameNotUsable,
+    FrameAlreadyFree,
+    RecycleListFull,
+    NoOutstandingAllocations,
 }
 
 /// Errors found while validating a firmware memory map.
@@ -52,18 +70,23 @@ pub enum MemoryMapError {
     FrameCountOverflow,
 }
 
-/// Monotonic allocator for 4-KiB frames in bootloader-approved usable regions.
+/// Allocator for 4-KiB frames in bootloader-approved usable regions.
 ///
-/// It never touches physical memory or changes page tables. It only returns
-/// checked physical frame addresses. Mapping, zeroing, reclaiming, and freeing
-/// frames are separate kernel responsibilities.
+/// It never touches physical memory or changes page tables. It returns checked
+/// physical frame addresses and supports a bounded recycle list for frames that
+/// have been unmapped by the kernel.
 pub struct FrameAllocator<'a> {
     regions: &'a [MemoryRegion],
     region_index: usize,
     next_frame_address: Option<u64>,
+    recycled_frames: [u64; MAX_RECYCLED_FRAMES],
+    recycled_len: usize,
     available_frames: u64,
     allocated_frames: u64,
 }
+
+/// Maximum number of recently freed frames that can be recycled without heap use.
+pub const MAX_RECYCLED_FRAMES: usize = 256;
 
 impl<'a> FrameAllocator<'a> {
     /// Validates a memory map and prepares an allocator over its usable regions.
@@ -116,6 +139,8 @@ impl<'a> FrameAllocator<'a> {
             regions,
             region_index: 0,
             next_frame_address: None,
+            recycled_frames: [0; MAX_RECYCLED_FRAMES],
+            recycled_len: 0,
             available_frames,
             allocated_frames: 0,
         })
@@ -131,8 +156,17 @@ impl<'a> FrameAllocator<'a> {
         self.allocated_frames
     }
 
-    /// Allocates the next complete 4-KiB frame, or returns None when exhausted.
+    /// Allocates a recycled or new complete 4-KiB frame.
     pub fn allocate(&mut self) -> Option<PhysicalFrame> {
+        if self.recycled_len > 0 {
+            self.recycled_len -= 1;
+            let address = self.recycled_frames[self.recycled_len];
+            self.recycled_frames[self.recycled_len] = 0;
+            self.available_frames = self.available_frames.saturating_sub(1);
+            self.allocated_frames = self.allocated_frames.saturating_add(1);
+            return PhysicalFrame::from_start_address(address);
+        }
+
         while self.region_index < self.regions.len() {
             let region = self.regions[self.region_index];
 
@@ -168,6 +202,59 @@ impl<'a> FrameAllocator<'a> {
         }
 
         None
+    }
+
+    /// Returns an unused frame to the bounded recycle list.
+    ///
+    /// # Safety
+    ///
+    /// The caller must guarantee that the frame was allocated by this allocator
+    /// and is no longer mapped, referenced, or otherwise in use. For mapped
+    /// frames, all relevant TLB entries must be invalidated before deallocation.
+    pub unsafe fn deallocate(
+        &mut self,
+        frame: PhysicalFrame,
+    ) -> Result<(), FrameDeallocationError> {
+        let start = frame.start_address();
+        let end = start
+            .checked_add(PAGE_SIZE)
+            .ok_or(FrameDeallocationError::InvalidFrameAddress)?;
+
+        if start % PAGE_SIZE != 0 {
+            return Err(FrameDeallocationError::InvalidFrameAddress);
+        }
+
+        let is_usable = self.regions.iter().any(|region| {
+            region.kind == MemoryRegionKind::Usable
+                && start >= region.start
+                && end <= region.end
+        });
+        if !is_usable {
+            return Err(FrameDeallocationError::FrameNotUsable);
+        }
+
+        if self.recycled_frames[..self.recycled_len].contains(&start) {
+            return Err(FrameDeallocationError::FrameAlreadyFree);
+        }
+
+        if self.recycled_len == MAX_RECYCLED_FRAMES {
+            return Err(FrameDeallocationError::RecycleListFull);
+        }
+
+        if self.allocated_frames == 0 {
+            return Err(FrameDeallocationError::NoOutstandingAllocations);
+        }
+
+        let available = self
+            .available_frames
+            .checked_add(1)
+            .ok_or(FrameDeallocationError::RecycleListFull)?;
+
+        self.recycled_frames[self.recycled_len] = start;
+        self.recycled_len += 1;
+        self.available_frames = available;
+        self.allocated_frames -= 1;
+        Ok(())
     }
 
     fn advance_region(&mut self) {
@@ -284,6 +371,55 @@ mod tests {
         assert_eq!(
             FrameAllocator::new(&regions).err(),
             Some(MemoryMapError::ReversedRegion)
+        );
+    }
+
+    #[test]
+    fn recycles_a_deallocated_frame_before_allocating_new_frames() {
+        let regions = [MemoryRegion::usable(0x1000, 0x5000)];
+        let mut allocator = FrameAllocator::new(&regions).unwrap();
+
+        let first = allocator.allocate().unwrap();
+        let second = allocator.allocate().unwrap();
+        assert_eq!(allocator.available_frame_count(), 2);
+
+        // SAFETY: first was allocated above and has not been mapped or reused.
+        unsafe { allocator.deallocate(first).unwrap() };
+
+        assert_eq!(allocator.available_frame_count(), 3);
+        assert_eq!(allocator.allocated_frame_count(), 1);
+        assert_eq!(allocator.allocate().unwrap(), first);
+        assert_eq!(allocator.allocate().unwrap(), allocator.allocate().unwrap());
+        assert_eq!(second.start_address(), 0x2000);
+    }
+
+    #[test]
+    fn rejects_a_frame_that_does_not_belong_to_a_usable_region() {
+        let usable = [MemoryRegion::usable(0x1000, 0x3000)];
+        let reserved = [MemoryRegion::reserved(0x9000, 0xB000)];
+        let mut allocator = FrameAllocator::new(&usable).unwrap();
+        let mut other_allocator = FrameAllocator::new(&reserved).unwrap();
+        let reserved_frame = other_allocator.allocate().unwrap();
+
+        // SAFETY: this deliberately tests rejection of a frame from another allocator.
+        assert_eq!(
+            unsafe { allocator.deallocate(reserved_frame) },
+            Err(super::FrameDeallocationError::FrameNotUsable)
+        );
+    }
+
+    #[test]
+    fn detects_a_double_free_before_a_frame_is_reused() {
+        let regions = [MemoryRegion::usable(0x1000, 0x3000)];
+        let mut allocator = FrameAllocator::new(&regions).unwrap();
+        let frame = allocator.allocate().unwrap();
+
+        // SAFETY: the first release is valid; the second call intentionally tests
+        // the allocator's defensive duplicate-free check.
+        unsafe { allocator.deallocate(frame).unwrap() };
+        assert_eq!(
+            unsafe { allocator.deallocate(frame) },
+            Err(super::FrameDeallocationError::FrameAlreadyFree)
         );
     }
 
