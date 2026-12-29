@@ -9,8 +9,8 @@ const MASTER_PIC_DATA: u16 = 0x21;
 const SLAVE_PIC_COMMAND: u16 = 0xA0;
 const SLAVE_PIC_DATA: u16 = 0xA1;
 
-const TIMER_VECTOR: usize = 32;
-const KEYBOARD_VECTOR: usize = 33;
+const TIMER_VECTOR: u8 = 32;
+const KEYBOARD_VECTOR: u8 = 33;
 const TIMER_FREQUENCY_HZ: u32 = 100;
 const PIT_INPUT_HZ: u32 = 1_193_182;
 
