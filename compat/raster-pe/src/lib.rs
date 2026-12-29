@@ -595,6 +595,7 @@ mod tests {
     const PE_OFFSET: usize = 0x80;
     const OPTIONAL_OFFSET: usize = PE_OFFSET + 4 + 20;
     const SECTION_OFFSET: usize = OPTIONAL_OFFSET + 0xF0;
+    const SECTION32_OFFSET: usize = OPTIONAL_OFFSET + 0xE0;
 
     fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
         bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
@@ -620,6 +621,29 @@ mod tests {
         file[0x230..0x23D].copy_from_slice(b"KERNEL32.dll\0");
         put_u64(&mut file, 0x240, 0x1060);
         put_u64(&mut file, 0x248, 0);
+        put_u16(&mut file, 0x260, 7);
+        file[0x262..0x267].copy_from_slice(b"Beep\0");
+        file
+    }
+
+    fn pe32_with_imports() -> alloc::vec::Vec<u8> {
+        let mut file = valid_x64_pe();
+        let section_header = file[SECTION_OFFSET..SECTION_OFFSET + 40].to_vec();
+        file[SECTION32_OFFSET..SECTION32_OFFSET + 40].copy_from_slice(&section_header);
+
+        put_u16(&mut file, PE_OFFSET + 4 + 16, 0xE0);
+        put_u16(&mut file, OPTIONAL_OFFSET, 0x010B);
+        put_u32(&mut file, OPTIONAL_OFFSET + 28, 0x0040_0000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 92, 16);
+
+        put_u32(&mut file, OPTIONAL_OFFSET + 96 + 8, 0x1000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 96 + 12, 40);
+        put_u32(&mut file, 0x200, 0x1040);
+        put_u32(&mut file, 0x20C, 0x1030);
+        put_u32(&mut file, 0x210, 0x1050);
+        file[0x230..0x23D].copy_from_slice(b"KERNEL32.dll\0");
+        put_u32(&mut file, 0x240, 0x1060);
+        put_u32(&mut file, 0x244, 0);
         put_u16(&mut file, 0x260, 7);
         file[0x262..0x267].copy_from_slice(b"Beep\0");
         file
@@ -732,6 +756,35 @@ mod tests {
         assert_eq!(
             image.imported_symbols(&file),
             Err(PeError::InvalidRva)
+        );
+    }
+
+    #[test]
+    fn reads_32_bit_name_imports() {
+        let file = pe32_with_imports();
+        let image = parse_pe(&file).unwrap();
+        assert_eq!(image.architecture, PeArchitecture::X86);
+
+        let symbols = image.imported_symbols(&file).unwrap();
+        assert_eq!(symbols.len(), 1);
+        assert_eq!(
+            symbols[0].symbol,
+            super::PeImportSymbol::Name {
+                hint: 7,
+                name: b"Beep"
+            }
+        );
+    }
+
+    #[test]
+    fn reads_32_bit_ordinal_imports() {
+        let mut file = pe32_with_imports();
+        put_u32(&mut file, 0x240, 0x8000_002A);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.imported_symbols(&file).unwrap()[0].symbol,
+            super::PeImportSymbol::Ordinal(42)
         );
     }
 
