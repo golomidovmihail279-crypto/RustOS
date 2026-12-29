@@ -1,0 +1,9 @@
+[package]
+name = "rustos-browser-core"
+version = "0.1.0"
+edition = "2024"
+description = "A small no_std HTML tokenization core for the RustOS browser"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
