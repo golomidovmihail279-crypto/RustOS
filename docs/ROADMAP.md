@@ -1,6 +1,6 @@
 # RustOS roadmap
 
-RustOS is an experimental operating system written primarily in Rust. The first target is the ASUS X51RL and compatible x86_64 computers with Legacy BIOS.
+RustOS is an experimental operating system with all first-party system and application code implemented in Rust. The first target is the ASUS X51RL and compatible x86_64 computers with Legacy BIOS.
 
 **Current stage: early kernel prototype. Not suitable as a daily-use OS.**
 
