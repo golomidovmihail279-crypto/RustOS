@@ -24,8 +24,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Validate framebuffer output in QEMU and on X51RL
 - [x] Tested 4-KiB physical frame allocator core and boot memory-map validation
 - [x] Enable bootloader physical-memory mapping and construct an OffsetPageTable
-- [x] Map and read/write one kernel-owned 4-KiB page using a unique physical frame
-- [ ] Complete virtual-memory management: address spaces, page faults, unmapping, reclamation, and user mappings
+- [x] Map, read/write, unmap, and recycle one kernel-owned 4-KiB page with TLB invalidation
+- [ ] Complete virtual-memory management: address spaces, page faults, general mapping APIs, and user mappings
 - [x] Basic interrupt descriptor table and common exception handlers
 - [x] PIT timer at 100 Hz on the legacy 8259 PIC
 - [x] PS/2 keyboard IRQ input with a bounded lock-free scancode queue
@@ -90,7 +90,9 @@ Raster is a planned Rust-native Windows user-mode compatibility runtime. It is n
 
 - [x] Define the Rust-only architecture and compatibility limits
 - [x] Initial PE32/PE32+ header and section inspection in Rust
-- [x] PE header, section, data-directory, and DLL import-descriptor parsing\n- [x] Import lookup tables by name or ordinal for x86 and x86_64\n- [ ] Export tables and base relocation parsing
+- [x] PE header, section, data-directory, and DLL import-descriptor parsing
+- [x] Import lookup tables by name or ordinal for x86 and x86_64
+- [ ] Export tables and base relocation parsing
 - [ ] Broader malformed-file and fuzz testing
 - [ ] User-mode PE loader for x86_64 applications
 - [ ] Essential Windows process, memory, console, and file APIs

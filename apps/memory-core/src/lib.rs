@@ -151,7 +151,7 @@ impl<'a> FrameAllocator<'a> {
         self.available_frames
     }
 
-    /// Returns the number of frames handed out by this allocator.
+    /// Returns the number of frames currently held by callers.
     pub const fn allocated_frame_count(&self) -> u64 {
         self.allocated_frames
     }

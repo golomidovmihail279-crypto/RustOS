@@ -4,8 +4,8 @@ use rustos_memory_core::{
 };
 use x86_64::registers::control::Cr3;
 use x86_64::structures::paging::{
-    FrameAllocator as PagingFrameAllocator, FrameDeallocator as PagingFrameDeallocator,
-    Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB, Translate,
+    FrameAllocator as PagingFrameAllocator, Mapper, OffsetPageTable, Page, PageTable,
+    PageTableFlags, PhysFrame, Size4KiB, Translate,
 };
 use x86_64::{PhysAddr, VirtAddr};
 
@@ -23,6 +23,7 @@ pub enum PagingError {
     PageTranslationFailed,
     PageReadWriteFailed,
     PageUnmappingFailed,
+    FrameRecycleFailed,
     FrameReuseFailed,
 }
 
@@ -51,13 +52,7 @@ impl FrameAdapter<'_, '_> {
 
         // SAFETY: callers invoke this only after removing the mapping and
         // flushing its TLB entry; the frame is no longer referenced by the mapper.
-        unsafe { self.inner.deallocate(frame) }.map_err(|_| PagingError::PageUnmappingFailed)
-    }
-}
-
-unsafe impl PagingFrameDeallocator<Size4KiB> for FrameAdapter<'_, '_> {
-    unsafe fn deallocate_frame(&mut self, frame: PhysFrame<Size4KiB>) {
-        let _ = self.release_frame(frame);
+        unsafe { self.inner.deallocate(frame) }.map_err(|_| PagingError::FrameRecycleFailed)
     }
 }
 
