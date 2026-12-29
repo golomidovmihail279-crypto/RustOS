@@ -4,17 +4,18 @@ RustOS is an experimental operating system written primarily in Rust. The first 
 
 **Current stage: early kernel prototype. Not suitable as a daily-use operating system.**
 
-## Implemented in the prototype
+## Implemented
 
 - Freestanding x86_64 kernel using no_std and no_main.
 - Legacy BIOS disk image generated with the Rust bootloader project.
 - Kernel entry point using bootloader_api.
-- COM1 serial diagnostics.
-- Usable-memory-map reporting.
+- COM1 serial diagnostics and usable-memory-map reporting.
 - Simple startup splash drawn through the bootloader framebuffer.
 - Read-only PCI device enumeration.
 - QEMU launcher and Rust-based QEMU boot smoke test.
-- GitHub Actions build and boot-test workflow.
+- Initial no_std Rust HTML tokenizer with unit tests.
+- Initial no_std Rust document model and text-edit operations with unit tests.
+- GitHub Actions build, unit-test, and QEMU boot-test workflow.
 
 ## Build and run
 
@@ -43,11 +44,15 @@ Run the automated boot check (QEMU must be installed):
 
     cargo run --release --package rustos --bin qemu-smoke
 
-The smoke test waits for the kernel's RUSTOS_READY serial marker and then shuts QEMU down. GitHub Actions runs this check on pushes and pull requests and uploads the BIOS image as a short-lived workflow artifact.
+Run unit tests for the browser and office foundations:
+
+    cargo test --package rustos-browser-core --package rustos-office-core
+
+GitHub Actions runs the build, tests, and QEMU check on pushes and pull requests. A successful run uploads the BIOS image as a short-lived workflow artifact.
 
 ## Current limitations
 
-This prototype does not yet have a desktop, storage drivers, a filesystem, networking, Wi-Fi, sound, laptop power management, user-mode processes, or a browser/office suite. The browser and office are planned as first-party Rust applications; they are not implemented yet.
+The current kernel has no desktop, storage drivers, filesystem, network stack, Wi-Fi, sound, laptop power management, or user-mode process runtime. The browser core currently tokenizes a small HTML subset; it is not a usable browser. The office core currently provides an editable document model; it is not a full word processor, spreadsheet, or presentation editor.
 
 Do not install this prototype on the laptop's internal drive or use it as your main operating system. First test it in QEMU and then boot from a USB drive without touching the existing Linux Mint installation. Internal-disk installation is a separate later milestone.
 
