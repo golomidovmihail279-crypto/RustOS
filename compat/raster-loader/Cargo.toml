@@ -1,0 +1,12 @@
+[package]
+name = "raster-loader"
+version = "0.1.0"
+edition = "2024"
+description = "A bounded no_std PE image mapper for RustOS Raster"
+license = "MIT"
+
+[dependencies]
+raster-pe = { path = "../raster-pe" }
+
+[lib]
+path = "src/lib.rs"

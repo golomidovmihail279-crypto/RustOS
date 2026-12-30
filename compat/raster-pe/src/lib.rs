@@ -118,6 +118,7 @@ impl SectionHeader {
 pub struct PeImage {
     pub architecture: PeArchitecture,
     pub image_base: u64,
+    pub entry_point_rva: u32,
     pub section_alignment: u32,
     pub file_alignment: u32,
     pub size_of_image: u32,
@@ -796,6 +797,7 @@ pub fn parse_pe(file: &[u8]) -> Result<PeImage, PeError> {
         PE32_PLUS_MAGIC => read_u64(optional_header, 24)?,
         _ => return Err(PeError::UnsupportedOptionalHeader),
     };
+    let entry_point_rva = read_u32(optional_header, 16)?;
     let section_alignment = read_u32(optional_header, 32)?;
     let file_alignment = read_u32(optional_header, 36)?;
     let size_of_image = read_u32(optional_header, 56)?;
@@ -832,6 +834,7 @@ pub fn parse_pe(file: &[u8]) -> Result<PeImage, PeError> {
     }
 
     if size_of_image == 0
+        || (entry_point_rva != 0 && entry_point_rva >= size_of_image)
         || size_of_image % section_alignment != 0
         || size_of_headers == 0
         || size_of_headers % file_alignment != 0
@@ -916,6 +919,7 @@ pub fn parse_pe(file: &[u8]) -> Result<PeImage, PeError> {
     Ok(PeImage {
         architecture,
         image_base,
+        entry_point_rva,
         section_alignment,
         file_alignment,
         size_of_image,
@@ -1092,6 +1096,7 @@ mod tests {
 
         put_u16(&mut bytes, OPTIONAL_OFFSET, 0x020B);
         put_u64(&mut bytes, OPTIONAL_OFFSET + 24, 0x0000_0001_4000_0000);
+        put_u32(&mut bytes, OPTIONAL_OFFSET + 16, 0x1000);
         put_u32(&mut bytes, OPTIONAL_OFFSET + 32, 0x1000);
         put_u32(&mut bytes, OPTIONAL_OFFSET + 36, 0x200);
         put_u32(&mut bytes, OPTIONAL_OFFSET + 56, 0x2000);
@@ -1293,6 +1298,7 @@ mod tests {
 
         assert_eq!(image.architecture, PeArchitecture::X86_64);
         assert_eq!(image.image_base, 0x0000_0001_4000_0000);
+        assert_eq!(image.entry_point_rva, 0x1000);
         assert_eq!(image.subsystem, 3);
         assert_eq!(image.data_directories.len(), 16);
         assert_eq!(image.sections.len(), 1);

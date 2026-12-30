@@ -92,9 +92,10 @@ Raster is a planned Rust-native Windows user-mode compatibility runtime. It is n
 - [x] Initial PE32/PE32+ header and section inspection in Rust
 - [x] PE header, section, data-directory, and DLL import-descriptor parsing
 - [x] Import lookup tables by name or ordinal for x86 and x86_64
-- [ ] Export tables and base relocation parsing
+- [x] Export tables and base relocation parsing
 - [ ] Broader malformed-file and fuzz testing
-- [ ] User-mode PE loader for x86_64 applications
+- [x] Rust PE32+ image mapping core with section validation and DIR64 relocation
+- [ ] Connect PE image mapping to isolated x86_64 user processes and Windows API import resolution
 - [ ] Essential Windows process, memory, console, and file APIs
 - [ ] Basic Win32 GUI and GDI software rendering
 - [ ] Keyboard and mouse integration
