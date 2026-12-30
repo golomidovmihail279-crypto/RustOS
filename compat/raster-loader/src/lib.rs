@@ -3,7 +3,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use raster_pe::{parse_pe, PeArchitecture, PeBaseRelocation, PeError, PeImage, PeImportSymbol};
+use raster_pe::{parse_pe, PeArchitecture, PeBaseRelocation, PeError, PeImage};
 
 /// Upper bound for an image mapped by the early Raster loader.
 pub const MAX_IMAGE_SIZE_BYTES: usize = 128 * 1024 * 1024;
@@ -423,13 +423,18 @@ mod tests {
     #[test]
     fn rejects_overlapping_virtual_sections() {
         let mut file = valid_pe();
+        file.resize(0x800, 0);
+        file.copy_within(0x200..0x400, 0x400);
+        put_u32(&mut file, OPTIONAL_OFFSET + 60, 0x300);
         put_u16(&mut file, PE_OFFSET + 4 + 2, 2);
+        put_u32(&mut file, SECTION_OFFSET + 20, 0x400);
+
         let second = SECTION_OFFSET + 40;
         file[second..second + 8].copy_from_slice(b".data\0\0\0");
         put_u32(&mut file, second + 8, 0x100);
         put_u32(&mut file, second + 12, 0x1100);
         put_u32(&mut file, second + 16, 0x200);
-        put_u32(&mut file, second + 20, 0x200);
+        put_u32(&mut file, second + 20, 0x600);
         put_u32(&mut file, second + 36, 0xC000_0040);
         assert_eq!(
             map_pe32_plus(&file, PREFERRED_BASE).err(),
