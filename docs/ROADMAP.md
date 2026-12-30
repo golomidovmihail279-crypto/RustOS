@@ -38,7 +38,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Grow the kernel heap dynamically using mapped physical frames
 - [ ] Paging and virtual memory management
 - [ ] Block-device interface
-- [ ] Initial read-only filesystem
+- [x] Read-only no_std FAT32 parser core with 8.3 lookup and bounded file reads
+- [ ] Long-file-name support, partition discovery, FAT32 writes, and physical storage controller driver
 - [ ] Writable filesystem
 - [x] Fixed-capacity no_std round-robin task policy core (ready, running, blocked, exited, reap)
 - [ ] Kernel context switching, task stacks, and user/kernel address-space separation
