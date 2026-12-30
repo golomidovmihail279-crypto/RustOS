@@ -1,0 +1,12 @@
+[package]
+name = "rustos-ata-pio"
+version = "0.1.0"
+edition = "2024"
+description = "Legacy ATA PIO LBA28 disk driver for RustOS"
+license = "MIT"
+
+[dependencies]
+rustos-fat32-core = { path = "../../apps/fs-core" }
+
+[lib]
+path = "src/lib.rs"

@@ -40,7 +40,7 @@ jobs:
         run: cargo build --release --package rustos
 
       - name: Test Rust browser, office, memory, and compatibility cores
-        run: cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package raster-pe --package raster-loader
+        run: cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package rustos-ata-pio --package raster-pe --package raster-loader
 
       - name: Boot the kernel in QEMU
         run: cargo run --release --package rustos --bin qemu-smoke
