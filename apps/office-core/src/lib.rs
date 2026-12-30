@@ -401,3 +401,348 @@ mod tests {
         );
     }
 }
+
+
+/// Physical page settings for the first RustOS Writer layout pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageSettings {
+    pub page_width_px: u32,
+    pub page_height_px: u32,
+    pub margin_left_px: u32,
+    pub margin_right_px: u32,
+    pub margin_top_px: u32,
+    pub margin_bottom_px: u32,
+    pub character_width_px: u32,
+    pub line_height_px: u32,
+    pub paragraph_spacing_px: u32,
+}
+
+impl PageSettings {
+    /// A4-like page at 96 DPI with 72-pixel margins.
+    pub const fn a4() -> Self {
+        Self {
+            page_width_px: 794,
+            page_height_px: 1123,
+            margin_left_px: 72,
+            margin_right_px: 72,
+            margin_top_px: 72,
+            margin_bottom_px: 72,
+            character_width_px: 8,
+            line_height_px: 20,
+            paragraph_spacing_px: 8,
+        }
+    }
+
+    pub const fn content_width_px(self) -> u32 {
+        self.page_width_px
+            .saturating_sub(self.margin_left_px)
+            .saturating_sub(self.margin_right_px)
+    }
+
+    pub const fn content_height_px(self) -> u32 {
+        self.page_height_px
+            .saturating_sub(self.margin_top_px)
+            .saturating_sub(self.margin_bottom_px)
+    }
+}
+
+impl Default for PageSettings {
+    fn default() -> Self {
+        Self::a4()
+    }
+}
+
+/// Errors from validating page geometry or laying out a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutError {
+    EmptyPage,
+    MarginsConsumePage,
+    ZeroCharacterWidth,
+    ZeroLineHeight,
+    BlockLineTooTall,
+}
+
+/// One visible line in the Writer pagination result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutLine {
+    pub block_index: usize,
+    pub page_index: usize,
+    pub line_index_on_page: usize,
+    pub x_px: u32,
+    pub y_px: u32,
+    pub font_size_px: u16,
+    pub text: String,
+}
+
+/// Paginated lines for a document. This stores geometry, not rendered pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaginatedDocument {
+    pub page_count: usize,
+    pub settings: PageSettings,
+    pub lines: Vec<LayoutLine>,
+}
+
+impl PaginatedDocument {
+    pub fn lines_on_page(&self, page_index: usize) -> impl Iterator<Item = &LayoutLine> {
+        self.lines
+            .iter()
+            .filter(move |line| line.page_index == page_index)
+    }
+}
+
+/// Calculates basic Writer line wrapping and page breaks.
+///
+/// Text is wrapped on whitespace where possible. Words longer than the line
+/// capacity are split at Unicode scalar boundaries. Font metrics are
+/// intentionally approximate; no glyph shaping or rasterization is performed.
+pub fn paginate_document(
+    document: &Document,
+    settings: PageSettings,
+) -> Result<PaginatedDocument, LayoutError> {
+    if settings.page_width_px == 0 || settings.page_height_px == 0 {
+        return Err(LayoutError::EmptyPage);
+    }
+    if settings.content_width_px() == 0 || settings.content_height_px() == 0 {
+        return Err(LayoutError::MarginsConsumePage);
+    }
+    if settings.character_width_px == 0 {
+        return Err(LayoutError::ZeroCharacterWidth);
+    }
+    if settings.line_height_px == 0 {
+        return Err(LayoutError::ZeroLineHeight);
+    }
+
+    let max_columns = (settings.content_width_px() / settings.character_width_px).max(1);
+    let bottom_limit = settings.page_height_px - settings.margin_bottom_px;
+    let mut page_index = 0usize;
+    let mut line_index_on_page = 0usize;
+    let mut y_px = settings.margin_top_px;
+    let mut lines = Vec::new();
+
+    for (block_index, block) in document.blocks.iter().enumerate() {
+        let (text, font_size_px, line_height_px) = match block {
+            Block::Paragraph(text) => (
+                text.as_str(),
+                16_u16,
+                settings.line_height_px,
+            ),
+            Block::Heading { level, text } => {
+                let font_size = match level {
+                    1 => 32_u16,
+                    2 => 28_u16,
+                    3 => 24_u16,
+                    4 => 20_u16,
+                    5 => 18_u16,
+                    _ => 16_u16,
+                };
+                let heading_line_height =
+                    (u32::from(font_size).saturating_mul(5) / 4).max(settings.line_height_px);
+                (text.as_str(), font_size, heading_line_height)
+            }
+        };
+
+        if line_height_px > settings.content_height_px() {
+            return Err(LayoutError::BlockLineTooTall);
+        }
+
+        let scaled_character_width = settings
+            .character_width_px
+            .saturating_mul(u32::from(font_size_px))
+            .saturating_add(15)
+            / 16;
+        let line_capacity = if font_size_px > 16 {
+            (settings.content_width_px() / scaled_character_width.max(1)).max(1)
+        } else {
+            max_columns
+        };
+
+        let wrapped_lines = wrap_writer_text(text, line_capacity as usize);
+        for line in wrapped_lines {
+            if y_px.saturating_add(line_height_px) > bottom_limit {
+                page_index = page_index.saturating_add(1);
+                line_index_on_page = 0;
+                y_px = settings.margin_top_px;
+            }
+
+            lines.push(LayoutLine {
+                block_index,
+                page_index,
+                line_index_on_page,
+                x_px: settings.margin_left_px,
+                y_px,
+                font_size_px,
+                text: line,
+            });
+
+            line_index_on_page = line_index_on_page.saturating_add(1);
+            y_px = y_px.saturating_add(line_height_px);
+        }
+
+        y_px = y_px.saturating_add(settings.paragraph_spacing_px);
+    }
+
+    Ok(PaginatedDocument {
+        page_count: page_index.saturating_add(1).max(1),
+        settings,
+        lines,
+    })
+}
+
+fn wrap_writer_text(text: &str, max_columns: usize) -> Vec<String> {
+    let max_columns = max_columns.max(1);
+    if text.is_empty() {
+        return alloc::vec![String::new()];
+    }
+
+    let mut result = Vec::new();
+    let mut current = String::new();
+    let mut current_columns = 0usize;
+
+    for word in text.split_whitespace() {
+        let word_columns = word.chars().count();
+
+        if current_columns != 0 && current_columns.saturating_add(1).saturating_add(word_columns) > max_columns {
+            result.push(core::mem::take(&mut current));
+            current_columns = 0;
+        }
+
+        if word_columns <= max_columns {
+            if current_columns != 0 {
+                current.push(' ');
+                current_columns += 1;
+            }
+            current.push_str(word);
+            current_columns = current_columns.saturating_add(word_columns);
+            continue;
+        }
+
+        if current_columns != 0 {
+            result.push(core::mem::take(&mut current));
+            current_columns = 0;
+        }
+
+        for character in word.chars() {
+            if current_columns == max_columns {
+                result.push(core::mem::take(&mut current));
+                current_columns = 0;
+            }
+            current.push(character);
+            current_columns += 1;
+        }
+    }
+
+    if current_columns != 0 {
+        result.push(current);
+    } else if result.is_empty() {
+        result.push(String::new());
+    }
+
+    result
+}
+
+#[cfg(test)]
+mod pagination_tests {
+    use super::{
+        paginate_document, Document, LayoutError, PageSettings,
+    };
+
+    fn narrow_settings() -> PageSettings {
+        PageSettings {
+            page_width_px: 120,
+            page_height_px: 100,
+            margin_left_px: 10,
+            margin_right_px: 10,
+            margin_top_px: 10,
+            margin_bottom_px: 10,
+            character_width_px: 10,
+            line_height_px: 20,
+            paragraph_spacing_px: 0,
+        }
+    }
+
+    #[test]
+    fn wraps_paragraphs_to_the_content_width() {
+        let document = Document::from_plain_text("Test", "one two three four five");
+        let layout = paginate_document(&document, narrow_settings()).unwrap();
+
+        assert_eq!(layout.lines.len(), 3);
+        assert_eq!(layout.lines[0].text, "one two");
+        assert_eq!(layout.lines[1].text, "three four");
+        assert_eq!(layout.lines[2].text, "five");
+    }
+
+    #[test]
+    fn moves_lines_to_the_next_page_when_the_page_is_full() {
+        let document = Document::from_plain_text(
+            "Test",
+            "one two three four five six seven eight nine",
+        );
+        let layout = paginate_document(&document, narrow_settings()).unwrap();
+
+        assert_eq!(layout.page_count, 2);
+        assert_eq!(layout.lines_on_page(0).count(), 4);
+        assert_eq!(layout.lines_on_page(1).count(), 1);
+        assert_eq!(layout.lines[4].y_px, 10);
+    }
+
+    #[test]
+    fn assigns_larger_font_metrics_to_headings() {
+        let mut document = Document::new("Test");
+        document.append_heading(1, "Title");
+        document.append_paragraph("Body");
+
+        let layout = paginate_document(&document, narrow_settings()).unwrap();
+
+        assert_eq!(layout.lines[0].font_size_px, 32);
+        assert_eq!(layout.lines[1].font_size_px, 16);
+        assert!(layout.lines[1].y_px > layout.lines[0].y_px);
+    }
+
+    #[test]
+    fn splits_long_unicode_words_without_breaking_utf8() {
+        let document = Document::from_plain_text("Test", "Приветмир");
+        let settings = PageSettings {
+            page_width_px: 80,
+            page_height_px: 120,
+            margin_left_px: 10,
+            margin_right_px: 10,
+            margin_top_px: 10,
+            margin_bottom_px: 10,
+            character_width_px: 10,
+            line_height_px: 20,
+            paragraph_spacing_px: 0,
+        };
+
+        let layout = paginate_document(&document, settings).unwrap();
+
+        assert_eq!(layout.lines.len(), 2);
+        assert_eq!(layout.lines[0].text, "Привет");
+        assert_eq!(layout.lines[1].text, "мир");
+    }
+
+    #[test]
+    fn rejects_page_settings_with_no_content_area() {
+        let document = Document::new("Test");
+        let settings = PageSettings {
+            page_width_px: 100,
+            page_height_px: 100,
+            margin_left_px: 50,
+            margin_right_px: 50,
+            ..PageSettings::a4()
+        };
+
+        assert_eq!(
+            paginate_document(&document, settings),
+            Err(LayoutError::MarginsConsumePage)
+        );
+    }
+
+    #[test]
+    fn keeps_an_empty_document_as_one_empty_page() {
+        let document = Document::new("Empty");
+        let layout = paginate_document(&document, PageSettings::a4()).unwrap();
+
+        assert_eq!(layout.page_count, 1);
+        assert!(layout.lines.is_empty());
+    }
+}

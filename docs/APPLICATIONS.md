@@ -21,9 +21,10 @@ The first useful release will display local HTML and simple text pages. Full mod
 
 Implemented foundations:
 - A no_std Rust document model with a versioned native RUSTDOC binary format.
+- An initial Writer page-layout core with Unicode-safe line wrapping, heading metrics, margins, and page breaks using approximate character metrics.
 - A no_std spreadsheet workbook model with bounded cell storage and CSV import/export.
 
-The word processor currently has a core library only. The spreadsheet core evaluates arithmetic, A1 cell references, ranges, and SUM, AVERAGE, COUNT, MIN, and MAX, including circular-reference detection. There is no visual editor or XLSX/ODT support yet.
+The word processor currently has a document model and approximate page-layout core, but no visual editor, text shaping, printing, or ODT/DOCX support. The spreadsheet core evaluates arithmetic, A1 cell references, ranges, and SUM, AVERAGE, COUNT, MIN, and MAX, including circular-reference detection. XLSX support is not implemented.
 
 The document core is a no_std Rust model in apps/office-core, with paragraph/heading blocks and safe UTF-8 text insertion/removal operations. It has unit tests, but no visual editor or file-format support yet.
 

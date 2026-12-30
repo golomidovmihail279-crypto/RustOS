@@ -74,6 +74,7 @@ RustOS is an experimental operating system with all first-party system and appli
 ## Milestone 6 — Rust Office
 
 - [x] Initial no_std document model and text-edit operations with unit tests
+- [x] Approximate Writer line wrapping, heading sizes, page margins, and page-break calculation
 - [x] Initial no_std spreadsheet workbook model and CSV import/export
 - [x] Basic Rust formula evaluator: arithmetic, A1 references, ranges, SUM/AVERAGE/COUNT/MIN/MAX, cycle detection
 - [ ] Shared document model and visual text editor
