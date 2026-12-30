@@ -42,6 +42,31 @@ pub struct PeImportedSymbol<'a> {
     pub symbol: PeImportSymbol<'a>,
 }
 
+/// Destination of an exported function in a PE image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeExportTarget<'a> {
+    /// RVA of the function's code inside the image.
+    Address(u32),
+    /// Forwarded export string stored inside the export directory.
+    Forwarder(&'a [u8]),
+}
+
+/// One exported function, named or addressable by ordinal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeExportSymbol<'a> {
+    pub ordinal: u32,
+    pub name: Option<&'a [u8]>,
+    pub target: PeExportTarget<'a>,
+}
+
+/// One non-absolute base-relocation entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeBaseRelocation {
+    pub page_rva: u32,
+    pub target_rva: u32,
+    pub relocation_type: u8,
+}
+
 /// A checked view of one PE section's metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SectionHeader {
@@ -118,6 +143,8 @@ pub enum PeError {
     InvalidRva,
     InvalidImportTable,
     InvalidImportThunk,
+    InvalidExportTable,
+    InvalidRelocationTable,
     InvalidAlignment,
     InvalidImageSize,
 }
@@ -349,6 +376,326 @@ impl PeImage {
         }
 
         Ok(symbols)
+    }
+
+    /// Reads PE exports by name and ordinal without resolving or executing them.
+    ///
+    /// The parser permits aliases (multiple names for one ordinal) and reports
+    /// forwarded exports separately from code RVAs.
+    pub fn export_symbols<'a>(
+        &self,
+        file: &'a [u8],
+    ) -> Result<Vec<PeExportSymbol<'a>>, PeError> {
+        const EXPORT_DIRECTORY_INDEX: usize = 0;
+        const EXPORT_DIRECTORY_SIZE: usize = 40;
+        const MAX_EXPORT_SYMBOLS: usize = 65_536;
+        const MAX_EXPORT_NAME_BYTES: usize = 4096;
+
+        let Some(directory) = self.data_directories.get(EXPORT_DIRECTORY_INDEX) else {
+            return Ok(Vec::new());
+        };
+        if directory.virtual_address == 0 && directory.size == 0 {
+            return Ok(Vec::new());
+        }
+        if directory.virtual_address == 0 || directory.size < EXPORT_DIRECTORY_SIZE as u32 {
+            return Err(PeError::InvalidExportTable);
+        }
+
+        let export_end = directory
+            .virtual_address
+            .checked_add(directory.size)
+            .ok_or(PeError::InvalidExportTable)?;
+        if export_end > self.size_of_image {
+            return Err(PeError::InvalidExportTable);
+        }
+
+        let export_header = self
+            .rva_to_file_slice(file, directory.virtual_address)?
+            .get(..EXPORT_DIRECTORY_SIZE)
+            .ok_or(PeError::InvalidExportTable)?;
+
+        let ordinal_base = read_u32(export_header, 16)
+            .map_err(|_| PeError::InvalidExportTable)?;
+        let function_count = usize::try_from(
+            read_u32(export_header, 20).map_err(|_| PeError::InvalidExportTable)?,
+        )
+        .map_err(|_| PeError::InvalidExportTable)?;
+        let name_count = usize::try_from(
+            read_u32(export_header, 24).map_err(|_| PeError::InvalidExportTable)?,
+        )
+        .map_err(|_| PeError::InvalidExportTable)?;
+        let functions_rva =
+            read_u32(export_header, 28).map_err(|_| PeError::InvalidExportTable)?;
+        let names_rva =
+            read_u32(export_header, 32).map_err(|_| PeError::InvalidExportTable)?;
+        let name_ordinals_rva =
+            read_u32(export_header, 36).map_err(|_| PeError::InvalidExportTable)?;
+
+        let total_symbols = function_count
+            .checked_add(name_count)
+            .ok_or(PeError::InvalidExportTable)?;
+        if function_count > MAX_EXPORT_SYMBOLS
+            || name_count > MAX_EXPORT_SYMBOLS
+            || total_symbols > MAX_EXPORT_SYMBOLS
+        {
+            return Err(PeError::InvalidExportTable);
+        }
+        if function_count == 0 {
+            if name_count != 0 {
+                return Err(PeError::InvalidExportTable);
+            }
+            return Ok(Vec::new());
+        }
+        if functions_rva == 0 || (name_count != 0 && (names_rva == 0 || name_ordinals_rva == 0)) {
+            return Err(PeError::InvalidExportTable);
+        }
+
+        let function_table_size = function_count
+            .checked_mul(4)
+            .ok_or(PeError::InvalidExportTable)?;
+        let function_table = self
+            .rva_to_file_slice(file, functions_rva)?
+            .get(..function_table_size)
+            .ok_or(PeError::InvalidExportTable)?;
+
+        let mut named_functions = Vec::with_capacity(function_count);
+        named_functions.resize(function_count, false);
+
+        let mut exports = Vec::with_capacity(total_symbols);
+        if name_count != 0 {
+            let names_table_size = name_count
+                .checked_mul(4)
+                .ok_or(PeError::InvalidExportTable)?;
+            let ordinals_table_size = name_count
+                .checked_mul(2)
+                .ok_or(PeError::InvalidExportTable)?;
+            let names_table = self
+                .rva_to_file_slice(file, names_rva)?
+                .get(..names_table_size)
+                .ok_or(PeError::InvalidExportTable)?;
+            let ordinals_table = self
+                .rva_to_file_slice(file, name_ordinals_rva)?
+                .get(..ordinals_table_size)
+                .ok_or(PeError::InvalidExportTable)?;
+
+            for index in 0..name_count {
+                let name_offset = index
+                    .checked_mul(4)
+                    .ok_or(PeError::InvalidExportTable)?;
+                let ordinal_offset = index
+                    .checked_mul(2)
+                    .ok_or(PeError::InvalidExportTable)?;
+                let name_rva =
+                    read_u32(names_table, name_offset).map_err(|_| PeError::InvalidExportTable)?;
+                let function_index = usize::from(
+                    read_u16(ordinals_table, ordinal_offset)
+                        .map_err(|_| PeError::InvalidExportTable)?,
+                );
+                if function_index >= function_count || name_rva == 0 {
+                    return Err(PeError::InvalidExportTable);
+                }
+
+                let name_region = self.rva_to_file_slice(file, name_rva)?;
+                let name_end = name_region
+                    .iter()
+                    .take(MAX_EXPORT_NAME_BYTES + 1)
+                    .position(|byte| *byte == 0)
+                    .ok_or(PeError::InvalidExportTable)?;
+                if name_end == 0 {
+                    return Err(PeError::InvalidExportTable);
+                }
+
+                let function_offset = function_index
+                    .checked_mul(4)
+                    .ok_or(PeError::InvalidExportTable)?;
+                let function_rva = read_u32(function_table, function_offset)
+                    .map_err(|_| PeError::InvalidExportTable)?;
+                if function_rva == 0 {
+                    return Err(PeError::InvalidExportTable);
+                }
+                let ordinal = ordinal_base
+                    .checked_add(u32::try_from(function_index).map_err(|_| PeError::InvalidExportTable)?)
+                    .ok_or(PeError::InvalidExportTable)?;
+
+                exports.push(PeExportSymbol {
+                    ordinal,
+                    name: Some(&name_region[..name_end]),
+                    target: export_target(
+                        self,
+                        file,
+                        function_rva,
+                        directory.virtual_address,
+                        export_end,
+                    )?,
+                });
+                named_functions[function_index] = true;
+            }
+        }
+
+        for function_index in 0..function_count {
+            if named_functions[function_index] {
+                continue;
+            }
+
+            let function_offset = function_index
+                .checked_mul(4)
+                .ok_or(PeError::InvalidExportTable)?;
+            let function_rva = read_u32(function_table, function_offset)
+                .map_err(|_| PeError::InvalidExportTable)?;
+            if function_rva == 0 {
+                continue;
+            }
+
+            let ordinal = ordinal_base
+                .checked_add(u32::try_from(function_index).map_err(|_| PeError::InvalidExportTable)?)
+                .ok_or(PeError::InvalidExportTable)?;
+
+            exports.push(PeExportSymbol {
+                ordinal,
+                name: None,
+                target: export_target(
+                    self,
+                    file,
+                    function_rva,
+                    directory.virtual_address,
+                    export_end,
+                )?,
+            });
+        }
+
+        Ok(exports)
+    }
+
+    /// Reads base-relocation blocks. ABSOLUTE padding entries are omitted.
+    ///
+    /// The relocation type is returned unchanged for the future architecture-
+    /// and image-type-specific loader to interpret.
+    pub fn base_relocations(
+        &self,
+        file: &[u8],
+    ) -> Result<Vec<PeBaseRelocation>, PeError> {
+        const BASE_RELOCATION_DIRECTORY_INDEX: usize = 5;
+        const RELOCATION_BLOCK_HEADER_SIZE: usize = 8;
+        const MAX_RELOCATIONS: usize = 65_536;
+        const MAX_RELOCATION_BLOCKS: usize = 8192;
+
+        let Some(directory) = self.data_directories.get(BASE_RELOCATION_DIRECTORY_INDEX) else {
+            return Ok(Vec::new());
+        };
+        if directory.virtual_address == 0 && directory.size == 0 {
+            return Ok(Vec::new());
+        }
+        if directory.virtual_address == 0 || directory.size < RELOCATION_BLOCK_HEADER_SIZE as u32 {
+            return Err(PeError::InvalidRelocationTable);
+        }
+
+        let table = self
+            .rva_to_file_slice(file, directory.virtual_address)?
+            .get(..usize::try_from(directory.size).map_err(|_| PeError::InvalidRelocationTable)?)
+            .ok_or(PeError::InvalidRelocationTable)?;
+
+        let mut relocations = Vec::new();
+        let mut cursor = 0_usize;
+        let mut block_count = 0_usize;
+
+        while cursor < table.len() {
+            block_count = block_count
+                .checked_add(1)
+                .ok_or(PeError::InvalidRelocationTable)?;
+            if block_count > MAX_RELOCATION_BLOCKS {
+                return Err(PeError::InvalidRelocationTable);
+            }
+
+            let remaining = table.len() - cursor;
+            if remaining < RELOCATION_BLOCK_HEADER_SIZE {
+                return Err(PeError::InvalidRelocationTable);
+            }
+
+            let page_rva =
+                read_u32(table, cursor).map_err(|_| PeError::InvalidRelocationTable)?;
+            let block_size = usize::try_from(
+                read_u32(table, cursor + 4).map_err(|_| PeError::InvalidRelocationTable)?,
+            )
+            .map_err(|_| PeError::InvalidRelocationTable)?;
+
+            if page_rva % 0x1000 != 0
+                || page_rva >= self.size_of_image
+                || block_size < RELOCATION_BLOCK_HEADER_SIZE
+                || block_size % 2 != 0
+                || block_size > remaining
+            {
+                return Err(PeError::InvalidRelocationTable);
+            }
+
+            let entry_count = (block_size - RELOCATION_BLOCK_HEADER_SIZE) / 2;
+            for index in 0..entry_count {
+                let entry_offset = cursor
+                    .checked_add(RELOCATION_BLOCK_HEADER_SIZE)
+                    .and_then(|offset| offset.checked_add(index.checked_mul(2)?))
+                    .ok_or(PeError::InvalidRelocationTable)?;
+                let entry =
+                    read_u16(table, entry_offset).map_err(|_| PeError::InvalidRelocationTable)?;
+                let relocation_type = (entry >> 12) as u8;
+                if relocation_type == 0 {
+                    continue;
+                }
+
+                let offset = u32::from(entry & 0x0FFF);
+                let target_rva = page_rva
+                    .checked_add(offset)
+                    .ok_or(PeError::InvalidRelocationTable)?;
+                if target_rva >= self.size_of_image || relocations.len() >= MAX_RELOCATIONS {
+                    return Err(PeError::InvalidRelocationTable);
+                }
+
+                relocations.push(PeBaseRelocation {
+                    page_rva,
+                    target_rva,
+                    relocation_type,
+                });
+            }
+
+            cursor = cursor
+                .checked_add(block_size)
+                .ok_or(PeError::InvalidRelocationTable)?;
+        }
+
+        Ok(relocations)
+    }
+}
+
+fn export_target<'a>(
+    image: &PeImage,
+    file: &'a [u8],
+    function_rva: u32,
+    export_start: u32,
+    export_end: u32,
+) -> Result<PeExportTarget<'a>, PeError> {
+    const MAX_FORWARDER_BYTES: usize = 4096;
+
+    if function_rva == 0 || function_rva >= image.size_of_image {
+        return Err(PeError::InvalidExportTable);
+    }
+
+    if function_rva >= export_start && function_rva < export_end {
+        let forwarder_region = image.rva_to_file_slice(file, function_rva)?;
+        let max_length = usize::try_from(export_end - function_rva)
+            .map_err(|_| PeError::InvalidExportTable)?;
+        let forwarder_end = forwarder_region
+            .iter()
+            .take(max_length.min(MAX_FORWARDER_BYTES + 1))
+            .position(|byte| *byte == 0)
+            .ok_or(PeError::InvalidExportTable)?;
+        if forwarder_end == 0 {
+            return Err(PeError::InvalidExportTable);
+        }
+        let forwarder = forwarder_region
+            .get(..forwarder_end)
+            .ok_or(PeError::InvalidExportTable)?;
+        Ok(PeExportTarget::Forwarder(forwarder))
+    } else {
+        image.rva_to_file_slice(file, function_rva)?;
+        Ok(PeExportTarget::Address(function_rva))
     }
 }
 
@@ -662,6 +1009,74 @@ mod tests {
         file
     }
 
+    fn pe_with_exports() -> alloc::vec::Vec<u8> {
+        let mut file = valid_x64_pe();
+
+        put_u32(&mut file, OPTIONAL_OFFSET + 112, 0x1000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 4, 0x100);
+
+        // IMAGE_EXPORT_DIRECTORY at RVA 0x1000.
+        put_u32(&mut file, 0x210, 5);
+        put_u32(&mut file, 0x214, 1);
+        put_u32(&mut file, 0x218, 1);
+        put_u32(&mut file, 0x21C, 0x1040);
+        put_u32(&mut file, 0x220, 0x1044);
+        put_u32(&mut file, 0x224, 0x1050);
+
+        put_u32(&mut file, 0x240, 0x1180);
+        put_u32(&mut file, 0x244, 0x1060);
+        put_u16(&mut file, 0x250, 0);
+        file[0x260..0x267].copy_from_slice(b"RustFn\0");
+        file
+    }
+
+    fn pe_with_forwarded_exports() -> alloc::vec::Vec<u8> {
+        let mut file = pe_with_exports();
+        put_u32(&mut file, 0x240, 0x1080);
+        file[0x280..0x28E].copy_from_slice(b"KERNEL32.Beep\0");
+        file
+    }
+
+    fn pe_with_ordinal_only_exports() -> alloc::vec::Vec<u8> {
+        let mut file = pe_with_exports();
+        put_u32(&mut file, 0x210, 7);
+        put_u32(&mut file, 0x218, 0);
+        put_u32(&mut file, 0x220, 0);
+        put_u32(&mut file, 0x224, 0);
+        file
+    }
+
+    fn pe32_with_exports() -> alloc::vec::Vec<u8> {
+        let mut file = pe_with_exports();
+        let section_header = file[SECTION_OFFSET..SECTION_OFFSET + 40].to_vec();
+        file[SECTION32_OFFSET..SECTION32_OFFSET + 40].copy_from_slice(&section_header);
+
+        put_u16(&mut file, PE_OFFSET + 4, 0x014C);
+        put_u16(&mut file, PE_OFFSET + 4 + 16, 0xE0);
+        put_u16(&mut file, OPTIONAL_OFFSET, 0x010B);
+        put_u32(&mut file, OPTIONAL_OFFSET + 28, 0x0040_0000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 92, 16);
+
+        // PE32 data directories start at Optional Header offset 96.
+        put_u32(&mut file, OPTIONAL_OFFSET + 96, 0x1000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 96 + 4, 0x100);
+        file
+    }
+
+    fn pe_with_relocations() -> alloc::vec::Vec<u8> {
+        let mut file = valid_x64_pe();
+
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 5 * 8, 0x1000);
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 5 * 8 + 4, 12);
+
+        // One IMAGE_BASE_RELOCATION block with HIGHLOW and DIR64 entries.
+        put_u32(&mut file, 0x200, 0x1000);
+        put_u32(&mut file, 0x204, 12);
+        put_u16(&mut file, 0x208, 0x3001);
+        put_u16(&mut file, 0x20A, 0xA010);
+        file
+    }
+
     fn valid_x64_pe() -> alloc::vec::Vec<u8> {
         let mut bytes = alloc::vec![0_u8; 0x400];
 
@@ -692,6 +1107,183 @@ mod tests {
         put_u32(&mut bytes, SECTION_OFFSET + 36, 0x6000_0020);
 
         bytes
+    }
+
+    #[test]
+    fn reads_named_exports_and_ordinals() {
+        let file = pe_with_exports();
+        let image = parse_pe(&file).unwrap();
+        let exports = image.export_symbols(&file).unwrap();
+
+        assert_eq!(exports.len(), 1);
+        assert_eq!(exports[0].ordinal, 5);
+        assert_eq!(exports[0].name, Some(&b"RustFn"[..]));
+        assert_eq!(exports[0].target, super::PeExportTarget::Address(0x1180));
+    }
+
+    #[test]
+    fn reads_multiple_export_names_for_the_same_ordinal() {
+        let mut file = pe_with_exports();
+        put_u32(&mut file, 0x218, 2);
+        put_u32(&mut file, 0x244, 0x1060);
+        put_u32(&mut file, 0x248, 0x1068);
+        put_u16(&mut file, 0x250, 0);
+        put_u16(&mut file, 0x252, 0);
+        file[0x268..0x272].copy_from_slice(b"RustAlias\0");
+
+        let image = parse_pe(&file).unwrap();
+        let exports = image.export_symbols(&file).unwrap();
+
+        assert_eq!(exports.len(), 2);
+        assert_eq!(exports[0].ordinal, 5);
+        assert_eq!(exports[1].ordinal, 5);
+        assert_eq!(exports[0].name, Some(&b"RustFn"[..]));
+        assert_eq!(exports[1].name, Some(&b"RustAlias"[..]));
+    }
+
+    #[test]
+    fn reads_forwarded_exports() {
+        let file = pe_with_forwarded_exports();
+        let image = parse_pe(&file).unwrap();
+        let exports = image.export_symbols(&file).unwrap();
+
+        assert_eq!(
+            exports[0].target,
+            super::PeExportTarget::Forwarder(&b"KERNEL32.Beep"[..])
+        );
+    }
+
+    #[test]
+    fn reads_ordinal_only_exports() {
+        let file = pe_with_ordinal_only_exports();
+        let image = parse_pe(&file).unwrap();
+        let exports = image.export_symbols(&file).unwrap();
+
+        assert_eq!(exports.len(), 1);
+        assert_eq!(exports[0].ordinal, 7);
+        assert_eq!(exports[0].name, None);
+        assert_eq!(exports[0].target, super::PeExportTarget::Address(0x1180));
+    }
+
+    #[test]
+    fn reads_pe32_exports() {
+        let file = pe32_with_exports();
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(image.architecture, PeArchitecture::X86);
+        assert_eq!(image.export_symbols(&file).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejects_export_name_ordinals_outside_the_function_table() {
+        let mut file = pe_with_exports();
+        put_u16(&mut file, 0x250, 1);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.export_symbols(&file),
+            Err(PeError::InvalidExportTable)
+        );
+    }
+
+    #[test]
+    fn rejects_an_export_name_without_a_bounded_terminator() {
+        let mut file = pe_with_exports();
+        file[0x260..0x400].fill(b'A');
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.export_symbols(&file),
+            Err(PeError::InvalidExportTable)
+        );
+    }
+
+    #[test]
+    fn returns_empty_exports_when_the_directory_is_absent() {
+        let file = valid_x64_pe();
+        let image = parse_pe(&file).unwrap();
+
+        assert!(image.export_symbols(&file).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reads_base_relocation_entries() {
+        let file = pe_with_relocations();
+        let image = parse_pe(&file).unwrap();
+        let relocations = image.base_relocations(&file).unwrap();
+
+        assert_eq!(relocations.len(), 2);
+        assert_eq!(
+            relocations[0],
+            super::PeBaseRelocation {
+                page_rva: 0x1000,
+                target_rva: 0x1001,
+                relocation_type: 3,
+            }
+        );
+        assert_eq!(
+            relocations[1],
+            super::PeBaseRelocation {
+                page_rva: 0x1000,
+                target_rva: 0x1010,
+                relocation_type: 10,
+            }
+        );
+    }
+
+    #[test]
+    fn skips_absolute_relocation_padding_entries() {
+        let mut file = pe_with_relocations();
+        put_u16(&mut file, 0x208, 0);
+        let image = parse_pe(&file).unwrap();
+        let relocations = image.base_relocations(&file).unwrap();
+
+        assert_eq!(relocations.len(), 1);
+        assert_eq!(relocations[0].relocation_type, 10);
+    }
+
+    #[test]
+    fn rejects_a_relocation_block_with_an_invalid_size() {
+        let mut file = pe_with_relocations();
+        put_u32(&mut file, 0x204, 6);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.base_relocations(&file),
+            Err(PeError::InvalidRelocationTable)
+        );
+    }
+
+    #[test]
+    fn rejects_a_relocation_table_that_exceeds_its_directory() {
+        let mut file = pe_with_relocations();
+        put_u32(&mut file, 0x204, 16);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.base_relocations(&file),
+            Err(PeError::InvalidRelocationTable)
+        );
+    }
+
+    #[test]
+    fn rejects_a_relocation_target_outside_the_image() {
+        let mut file = pe_with_relocations();
+        put_u32(&mut file, 0x200, 0x2000);
+        let image = parse_pe(&file).unwrap();
+
+        assert_eq!(
+            image.base_relocations(&file),
+            Err(PeError::InvalidRelocationTable)
+        );
+    }
+
+    #[test]
+    fn returns_empty_relocations_when_the_directory_is_absent() {
+        let file = valid_x64_pe();
+        let image = parse_pe(&file).unwrap();
+
+        assert!(image.base_relocations(&file).unwrap().is_empty());
     }
 
     #[test]

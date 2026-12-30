@@ -1,6 +1,6 @@
 # Raster — Windows application compatibility
 
-**Status: early development. A safe PE32/PE32+ parser can inspect headers, sections, data directories, bounded DLL import descriptors, and imported function references by name or ordinal; no Windows program can be executed yet.**
+**Status: early development. A safe PE32/PE32+ parser can inspect headers, sections, imports, exports, forwarded exports, and base-relocation entries; it does not load or execute Windows programs.**
 
 Raster is the planned RustOS compatibility runtime for running selected Windows user-mode applications and games directly on RustOS.
 
@@ -32,7 +32,7 @@ Raster is a compatibility layer, not a copy of Windows and not a virtual machine
 | raster-net | Provide a documented subset of Winsock on top of the RustOS network stack. |
 | raster-graphics | Start with software-rendered GDI-style drawing; later investigate DirectDraw and selected older Direct3D interfaces. |
 
-The first implemented crate is `raster-pe`, a safe no_std PE inspection library. It validates PE32/PE32+ headers and section metadata, reads data-directory entries, maps checked RVAs to file-backed data, extracts bounded DLL import descriptors, and parses imported function names or ordinals. It does not map an image into memory, bind imports to RustOS API implementations, or execute Windows programs. Other listed components are architectural boundaries, not existing crates or completed features.
+The first implemented crate is `raster-pe`, a safe no_std PE inspection library. It validates PE32/PE32+ headers and section metadata, reads data-directory entries, maps checked RVAs to file-backed data, extracts bounded DLL import descriptors, parses imported function names or ordinals, reads named and ordinal-only exports, identifies forwarded exports, and parses bounded base-relocation blocks. It does not map an image into memory, bind imports to RustOS API implementations, apply relocations to a loaded image, or execute Windows programs. Other listed components are architectural boundaries, not existing crates or completed features.
 
 ## Development stages
 
@@ -47,7 +47,8 @@ The first implemented crate is `raster-pe`, a safe no_std PE inspection library.
 - [x] Add unit tests for valid x86/x86_64 headers and malformed input.
 - [x] Parse the import descriptor table and bounded DLL names.
 - [x] Parse imported function references by name or ordinal for x86 and x86_64.
-- [ ] Parse exports and base relocations.
+- [x] Parse named, ordinal-only, and forwarded exports for PE32/PE32+.
+- [x] Parse base-relocation blocks and validate relocation targets for PE32/PE32+.
 - [ ] Add fuzz-style parser tests.
 - [ ] Add a host-side inspection tool before executable loading exists.
 
