@@ -894,26 +894,26 @@ pub struct LayoutRect {
 
 /// Content represented by a calculated layout box.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LayoutContent<'a> {
-    Element(&'a str),
+pub enum LayoutContent {
+    Element(alloc::string::String),
     Text(alloc::string::String),
 }
 
 /// A box in the RustOS browser's initial block/inline layout tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LayoutBox<'a> {
-    pub content: LayoutContent<'a>,
+pub struct LayoutBox {
+    pub content: LayoutContent,
     pub rect: LayoutRect,
     pub style: ComputedStyle,
-    pub children: Vec<LayoutBox<'a>>,
+    pub children: Vec<LayoutBox>,
 }
 
 /// Layout output for one HTML document and viewport width.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LayoutDocument<'a> {
+pub struct LayoutDocument {
     pub viewport_width: u32,
     pub content_height: u32,
-    pub children: Vec<LayoutBox<'a>>,
+    pub children: Vec<LayoutBox>,
 }
 
 #[derive(Clone, Copy)]
@@ -929,8 +929,8 @@ struct FlowCursor {
 /// wrapping, display:none, pixel width/height, uniform margin and padding.
 /// Font metrics are intentionally approximate; this is not CSS 2.1 or browser
 /// layout conformance.
-pub fn calculate_layout<'a>(
-    document: &HtmlDocument<'a>,
+pub fn calculate_layout(
+    document: &HtmlDocument<'_>,
     stylesheet: &StyleSheet<'_>,
     viewport_width: u32,
 ) -> LayoutDocument<'a> {
@@ -997,14 +997,14 @@ pub fn calculate_layout<'a>(
 
 const MAX_LAYOUT_DEPTH: usize = 64;
 
-fn layout_element_box<'a>(
-    element: &'a Element<'a>,
+fn layout_element_box(
+    element: &Element<'_>,
     stylesheet: &StyleSheet<'_>,
     x: u32,
     y: u32,
     available_width: u32,
     depth: usize,
-) -> Option<LayoutBox<'a>> {
+) -> Option<LayoutBox> {
     if depth >= MAX_LAYOUT_DEPTH {
         return None;
     }
@@ -1102,7 +1102,7 @@ fn layout_element_box<'a>(
                     }
 
                     children.push(LayoutBox {
-                        content: LayoutContent::Element(child_element.name),
+                        content: LayoutContent::Element(alloc::string::String::from(child_element.name)),
                         rect: LayoutRect {
                             x: start_x,
                             y: start_y,
@@ -1129,7 +1129,7 @@ fn layout_element_box<'a>(
         .saturating_add(padding.saturating_mul(2));
 
     Some(LayoutBox {
-        content: LayoutContent::Element(element.name),
+        content: LayoutContent::Element(alloc::string::String::from(element.name)),
         rect: LayoutRect {
             x: box_x,
             y: box_y,
@@ -1141,13 +1141,13 @@ fn layout_element_box<'a>(
     })
 }
 
-fn layout_text_fragments<'a>(
+fn layout_text_fragments(
     text: &str,
     style: ComputedStyle,
     content_x: u32,
     content_width: u32,
     cursor: &mut FlowCursor,
-) -> Vec<LayoutBox<'a>> {
+) -> Vec<LayoutBox> {
     let mut fragments = Vec::new();
     if text.is_empty() {
         return fragments;
@@ -1254,7 +1254,7 @@ mod layout_tests {
         assert_eq!(container.children.len(), 1);
         assert!(matches!(
             &container.children[0].content,
-            LayoutContent::Element("p")
+            LayoutContent::Element(name) if name == "p"
         ));
     }
 
