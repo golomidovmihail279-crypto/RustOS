@@ -32,7 +32,7 @@ Raster is a compatibility layer, not a copy of Windows and not a virtual machine
 | raster-net | Provide a documented subset of Winsock on top of the RustOS network stack. |
 | raster-graphics | Start with software-rendered GDI-style drawing; later investigate DirectDraw and selected older Direct3D interfaces. |
 
-The first implemented crate is `raster-pe`, a safe no_std PE inspection library. It validates PE32/PE32+ headers and section metadata, reads data-directory entries, maps checked RVAs to file-backed data, extracts bounded DLL import descriptors, parses imported function names or ordinals, reads named and ordinal-only exports, identifies forwarded exports, and parses bounded base-relocation blocks. It does not map an image into memory, bind imports to RustOS API implementations, apply relocations to a loaded image, or execute Windows programs. Other listed components are architectural boundaries, not existing crates or completed features.
+The first crates are `raster-pe` and `raster-loader`. `raster-pe` is a safe no_std PE inspection library. `raster-loader` maps a bounded PE32+ image into a Rust byte buffer, copies headers/sections, zero-fills virtual tails, checks the executable entry point, and applies DIR64 relocations. Imported Windows functions are counted but not resolved. Neither crate creates a process or executes machine code. It validates PE32/PE32+ headers and section metadata, reads data-directory entries, maps checked RVAs to file-backed data, extracts bounded DLL import descriptors, parses imported function names or ordinals, reads named and ordinal-only exports, identifies forwarded exports, and parses bounded base-relocation blocks. It does not map an image into memory, bind imports to RustOS API implementations, apply relocations to a loaded image, or execute Windows programs. Other listed components are architectural boundaries, not existing crates or completed features.
 
 ## Development stages
 
@@ -54,7 +54,9 @@ The first implemented crate is `raster-pe`, a safe no_std PE inspection library.
 
 ### R2 — First executable process
 - [ ] Finish RustOS user-mode process isolation and virtual memory.
-- [ ] Implement the first PE loader for x86_64 user applications.
+- [x] Map PE32+ headers and sections into a bounded zero-filled image buffer.
+- [x] Validate executable entry-point and section layout; apply DIR64 relocations.
+- [ ] Connect image mapping to isolated x86_64 user processes and resolve imports.
 - [ ] Add a minimal process entry point and clean exit path.
 - [ ] Run a small test program that does not require a graphical interface.
 
