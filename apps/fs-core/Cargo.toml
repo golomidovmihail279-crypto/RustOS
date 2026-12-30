@@ -1,0 +1,9 @@
+[package]
+name = "rustos-fat32-core"
+version = "0.1.0"
+edition = "2024"
+description = "A no_std FAT32 read-only filesystem core for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"

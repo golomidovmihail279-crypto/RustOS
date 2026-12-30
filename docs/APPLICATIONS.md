@@ -17,6 +17,10 @@ The browser is a major project of its own. Its planned Rust components are:
 
 The first useful release will display local HTML and simple text pages. Full modern website compatibility is not a realistic first milestone. Complex sites depend on extensive JavaScript, CSS, fonts, media, storage, and browser APIs.
 
+## Storage
+
+The `rustos-fat32-core` crate provides read-only FAT32 volume mounting, 8.3 short-name lookup, nested directory traversal, cluster-chain validation, and bounded file reads through a `BlockDevice` trait. It does not include physical disk controller drivers, long-file-name (LFN) support, writes, partition-table discovery, or caching yet.
+
 ## Office suite
 
 Implemented foundations:

@@ -11,7 +11,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - Freestanding x86_64 kernel using no_std and no_main.
 - Legacy BIOS disk image generated with the Rust bootloader project.
 - Kernel entry point using bootloader_api.
-- COM1 serial diagnostics, usable-memory-map reporting, a tested Rust 4-KiB physical frame allocator, a coalescing 256-KiB free-list heap, an initial page-table mapper, and a fixed-capacity Rust task scheduling policy core.
+- COM1 serial diagnostics, usable-memory-map reporting, a tested Rust 4-KiB physical frame allocator, a coalescing 256-KiB free-list heap, an initial page-table mapper, a fixed-capacity Rust task scheduling policy core, and a read-only FAT32 core behind a block-device interface.
 - Simple startup splash drawn through the bootloader framebuffer.
 - Read-only PCI device enumeration.
 - Basic IDT exception handlers, legacy 8259 PIC remapping, and a 100 Hz PIT timer.
@@ -50,7 +50,7 @@ Run the automated boot check (QEMU must be installed):
 
 Run unit tests for the browser, office, input, and Raster PE-parser foundations:
 
-    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-heap-core --package raster-pe --package raster-loader
+    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package raster-pe --package raster-loader
 
 GitHub Actions runs the build, tests, and QEMU check on pushes and pull requests. A successful run uploads the BIOS image as a short-lived workflow artifact.
 
