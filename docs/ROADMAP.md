@@ -40,7 +40,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Block-device interface
 - [ ] Initial read-only filesystem
 - [ ] Writable filesystem
-- [ ] Task scheduler and user/kernel separation
+- [x] Fixed-capacity no_std round-robin task policy core (ready, running, blocked, exited, reap)
+- [ ] Kernel context switching, task stacks, and user/kernel address-space separation
 - [ ] System call and IPC interfaces
 
 ## Milestone 3 — Laptop support
