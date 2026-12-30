@@ -34,7 +34,8 @@ RustOS is an experimental operating system with all first-party system and appli
 
 ## Milestone 2 — Core operating-system services
 
-- [ ] Heap allocator
+- [x] Tested no_std free-list heap allocator with split, free, coalescing, and reuse
+- [ ] Grow the kernel heap dynamically using mapped physical frames
 - [ ] Paging and virtual memory management
 - [ ] Block-device interface
 - [ ] Initial read-only filesystem

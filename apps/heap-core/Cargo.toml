@@ -1,0 +1,9 @@
+[package]
+name = "rustos-heap-core"
+version = "0.1.0"
+edition = "2024"
+description = "A no_std coalescing free-list heap allocator for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"

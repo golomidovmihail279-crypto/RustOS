@@ -72,9 +72,20 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         _ => false,
     };
 
-    // Exercise the bootstrap heap with a small allocation.
+    // Exercise allocation, release, and reuse in the kernel free-list heap.
+    let heap_before_probe = memory::ALLOCATOR.used();
     let heap_probe = alloc::vec![0x52_u8, 0x75, 0x73, 0x74];
     let heap_probe_ok = heap_probe.as_slice() == b"Rust";
+    let heap_probe_address = heap_probe.as_ptr() as usize;
+    drop(heap_probe);
+
+    let heap_reuse_probe = alloc::vec![0x52_u8, 0x75, 0x73, 0x74];
+    let heap_reuse_content_ok = heap_reuse_probe.as_slice() == b"Rust"
+        && heap_reuse_probe.as_ptr() as usize == heap_probe_address;
+    drop(heap_reuse_probe);
+
+    let heap_reuse_ok = heap_reuse_content_ok
+        && memory::ALLOCATOR.used() == heap_before_probe;
     let heap_used = memory::ALLOCATOR.used();
 
     let framebuffer_info = boot_info.framebuffer.as_ref().map(|buffer| buffer.info());
@@ -116,10 +127,14 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
         let _ = writeln!(
             output,
-            "Bootstrap heap: {} / 262144 bytes (probe: {})",
+            "Free-list heap: {} / 262144 bytes (probe: {}, reuse: {})",
             heap_used,
-            heap_probe_ok
+            heap_probe_ok,
+            heap_reuse_ok
         );
+        if heap_probe_ok && heap_reuse_ok {
+            let _ = writeln!(output, "RUSTOS_HEAP_READY");
+        }
 
         match framebuffer_info {
             Some(info) => {
