@@ -11,6 +11,7 @@ mod keyboard;
 mod memory;
 mod pci;
 mod paging;
+mod storage;
 
 use bootloader_api::info::MemoryRegionKind;
 use bootloader_api::config::Mapping;
@@ -71,6 +72,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         (Some(offset), Some(allocator)) => paging::initialize(offset, allocator).is_ok(),
         _ => false,
     };
+
+    // Probe the primary IDE slave through ATA PIO, then read a known FAT32 file.
+    // Missing physical disks are non-fatal; the QEMU smoke test supplies one.
+    let storage_result = storage::verify_ata_fat32();
 
     // Exercise allocation, release, and reuse in the kernel free-list heap.
     let heap_before_probe = memory::ALLOCATOR.used();
@@ -134,6 +139,16 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         );
         if heap_probe_ok && heap_reuse_ok {
             let _ = writeln!(output, "RUSTOS_HEAP_READY");
+        }
+
+        match storage_result {
+            Ok(()) => {
+                let _ = writeln!(output, "Storage: ATA PIO + FAT32 read test passed");
+                let _ = writeln!(output, "RUSTOS_STORAGE_READY");
+            }
+            Err(error) => {
+                let _ = writeln!(output, "Storage: ATA PIO + FAT32 unavailable: {error:?}");
+            }
         }
 
         match framebuffer_info {
