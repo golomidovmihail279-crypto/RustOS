@@ -933,7 +933,7 @@ pub fn calculate_layout(
     document: &HtmlDocument<'_>,
     stylesheet: &StyleSheet<'_>,
     viewport_width: u32,
-) -> LayoutDocument<'a> {
+) -> LayoutDocument {
     let viewport_width = viewport_width.max(1);
     let mut result = LayoutDocument {
         viewport_width,
