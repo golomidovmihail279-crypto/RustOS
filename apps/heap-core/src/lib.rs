@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn allocates_and_releases_memory() {
-        static STORAGE: HeapStorage<16 * 1024> = HeapStorage::new();
+        static STORAGE: HeapStorage<{ 16 * 1024 }> = HeapStorage::new();
         static ALLOCATOR: FreeListAllocator<16 * 1024> = FreeListAllocator::new(&STORAGE);
 
         let layout = Layout::from_size_align(128, 8).unwrap();
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn respects_large_alignment() {
-        static STORAGE: HeapStorage<16 * 1024> = HeapStorage::new();
+        static STORAGE: HeapStorage<{ 16 * 1024 }> = HeapStorage::new();
         static ALLOCATOR: FreeListAllocator<16 * 1024> = FreeListAllocator::new(&STORAGE);
 
         let layout = Layout::from_size_align(64, 4096).unwrap();
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn coalesces_adjacent_freed_blocks() {
-        static STORAGE: HeapStorage<16 * 1024> = HeapStorage::new();
+        static STORAGE: HeapStorage<{ 16 * 1024 }> = HeapStorage::new();
         static ALLOCATOR: FreeListAllocator<16 * 1024> = FreeListAllocator::new(&STORAGE);
 
         let small = Layout::from_size_align(256, 8).unwrap();
