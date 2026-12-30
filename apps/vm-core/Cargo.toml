@@ -1,0 +1,9 @@
+[package]
+name = "rustos-vm-core"
+version = "0.1.0"
+edition = "2024"
+description = "no_std virtual address-space region allocator for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"

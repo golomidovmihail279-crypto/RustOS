@@ -25,6 +25,9 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Tested 4-KiB physical frame allocator core and boot memory-map validation
 - [x] Enable bootloader physical-memory mapping and construct an OffsetPageTable
 - [x] Map, read/write, unmap, and recycle one kernel-owned 4-KiB page with TLB invalidation
+- [x] Add a no_std address-space region core with fixed-capacity first-fit allocation, overlap checks, guard reservations, and W^X permission validation
+- [ ] Connect the address-space region manager to kernel page-table operations
+- [ ] Add address-space switching, page-fault handling, and user/kernel page permissions
 - [ ] Complete virtual-memory management: address spaces, page faults, general mapping APIs, and user mappings
 - [x] Basic interrupt descriptor table and common exception handlers
 - [x] PIT timer at 100 Hz on the legacy 8259 PIC

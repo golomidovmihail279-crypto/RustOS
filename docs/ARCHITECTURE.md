@@ -13,12 +13,13 @@ Build tools and firmware remain external requirements: Rust compiler/linker tool
 ## Layers
 
 1. **Boot:** Legacy BIOS boot image using the Rust bootloader project.
-2. **Kernel:** no_std x86_64 kernel, coalescing free-list heap with external-region support, fixed-capacity task scheduling policy core, validated 4-KiB physical frame allocator, initial OffsetPageTable integration with one tested kernel mapping, IDT exception handlers, legacy PIC/PIT timer, and keyboard IRQ queue. CPU context switching, task stacks, and user mode are not implemented yet.
+2. **Kernel:** no_std x86_64 kernel, coalescing free-list heap with external-region support, fixed-capacity task scheduling policy core, validated 4-KiB physical frame allocator, initial OffsetPageTable integration with tested kernel mappings, IDT exception handlers, legacy PIC/PIT timer, and keyboard IRQ queue. CPU context switching, task stacks, and user mode are not implemented yet.
 3. **Hardware:** PCI enumeration, framebuffer, legacy 8259 PIC/PIT interrupts, PS/2 keyboard input, storage, network, audio, ACPI, and power management.
-4. **System services:** read-only FAT32 parsing core behind a block-device interface; physical storage drivers, write support, networking, time, process isolation, IPC, and application loading remain planned.
-5. **Desktop:** software-rendered window manager, input handling, settings, file manager, and terminal.
-6. **Compatibility runtime:** Raster, a planned Rust-native Windows user-mode compatibility layer. It is not implemented and does not embed Proton, Wine, or a Linux kernel.
-7. **Applications:** Rust browser, Rust office suite, and supported Windows programs through Raster.
+4. **Virtual memory policy:** no_std fixed-capacity address-space metadata with first-fit region allocation, fixed reservations, page-permission metadata, W^X validation, and guard-page reservations. It does not allocate physical frames or install hardware page tables.
+5. **System services:** read-only FAT32 parsing core behind a block-device interface; physical storage drivers, write support, networking, time, process isolation, IPC, and application loading remain planned.
+6. **Desktop:** software-rendered window manager, input handling, settings, file manager, and terminal.
+7. **Compatibility runtime:** Raster, a planned Rust-native Windows user-mode compatibility layer. It is not implemented and does not embed Proton, Wine, or a Linux kernel.
+8. **Applications:** Rust browser, Rust office suite, and supported Windows programs through Raster.
 
 ## Resource policy
 
