@@ -425,7 +425,7 @@ mod tests {
         let mut file = valid_pe();
         file.resize(0x800, 0);
         file.copy_within(0x200..0x400, 0x400);
-        put_u32(&mut file, OPTIONAL_OFFSET + 60, 0x300);
+        put_u32(&mut file, OPTIONAL_OFFSET + 60, 0x400);
         put_u16(&mut file, PE_OFFSET + 4 + 2, 2);
         put_u32(&mut file, SECTION_OFFSET + 20, 0x400);
 
