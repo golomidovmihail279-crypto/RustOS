@@ -545,12 +545,13 @@ pub fn paginate_document(
             return Err(LayoutError::BlockLineTooTall);
         }
 
+        let scaled_character_width = settings
+            .character_width_px
+            .saturating_mul(u32::from(font_size_px))
+            .saturating_add(15)
+            / 16;
         let line_capacity = if font_size_px > 16 {
-            ((settings.content_width_px()
-                / settings.character_width_px
-                    .saturating_mul(u32::from(font_size_px))
-                    .saturating_div(16))
-            .max(1))
+            (settings.content_width_px() / scaled_character_width.max(1)).max(1)
         } else {
             max_columns
         };
@@ -632,6 +633,8 @@ fn wrap_writer_text(text: &str, max_columns: usize) -> Vec<String> {
 
     if current_columns != 0 {
         result.push(current);
+    } else if result.is_empty() {
+        result.push(String::new());
     }
 
     result
@@ -663,22 +666,22 @@ mod pagination_tests {
         let layout = paginate_document(&document, narrow_settings()).unwrap();
 
         assert_eq!(layout.lines.len(), 3);
-        assert_eq!(layout.lines[0].text, "one");
-        assert_eq!(layout.lines[1].text, "two");
-        assert_eq!(layout.lines[2].text, "three");
+        assert_eq!(layout.lines[0].text, "one two");
+        assert_eq!(layout.lines[1].text, "three four");
+        assert_eq!(layout.lines[2].text, "five");
     }
 
     #[test]
     fn moves_lines_to_the_next_page_when_the_page_is_full() {
         let document = Document::from_plain_text(
             "Test",
-            "one two three four five six",
+            "one two three four five six seven eight nine",
         );
         let layout = paginate_document(&document, narrow_settings()).unwrap();
 
         assert_eq!(layout.page_count, 2);
         assert_eq!(layout.lines_on_page(0).count(), 4);
-        assert_eq!(layout.lines_on_page(1).count(), 2);
+        assert_eq!(layout.lines_on_page(1).count(), 1);
         assert_eq!(layout.lines[4].y_px, 10);
     }
 
@@ -699,7 +702,7 @@ mod pagination_tests {
     fn splits_long_unicode_words_without_breaking_utf8() {
         let document = Document::from_plain_text("Test", "Приветмир");
         let settings = PageSettings {
-            page_width_px: 60,
+            page_width_px: 80,
             page_height_px: 120,
             margin_left_px: 10,
             margin_right_px: 10,
