@@ -400,9 +400,11 @@ fn align_up(value: usize, alignment: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::{FreeListAllocator, HeapStorage};
-    use alloc::vec::Vec;
     use core::alloc::{GlobalAlloc, Layout};
+    use std::vec::Vec;
 
     #[test]
     fn allocates_and_releases_memory() {
