@@ -64,12 +64,40 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         .as_ref()
         .map(|allocator| allocator.available_frame_count());
 
-    let paging_ready = match (
-        boot_info.physical_memory_offset.into_option(),
-        physical_allocator.as_mut(),
-    ) {
+    let physical_memory_offset = boot_info.physical_memory_offset.into_option();
+    let paging_ready = match (physical_memory_offset, physical_allocator.as_mut()) {
         (Some(offset), Some(allocator)) => paging::initialize(offset, allocator).is_ok(),
         _ => false,
+    };
+
+    // Add a second heap region backed by newly allocated physical frames. The
+    // virtual range is mapped first; only then may the allocator own its memory.
+    let heap_growth_ready = if paging_ready {
+        match (physical_memory_offset, physical_allocator.as_mut()) {
+            (Some(offset), Some(allocator)) => {
+                let pages = memory::HEAP_EXTENSION_SIZE / 4096;
+                if paging::map_writable_region(
+                    offset,
+                    allocator,
+                    memory::HEAP_EXTENSION_START,
+                    pages,
+                ).is_ok() {
+                    // SAFETY: paging has mapped this full writable range and
+                    // the physical frames remain owned for the kernel lifetime.
+                    unsafe {
+                        memory::ALLOCATOR.add_region(
+                            memory::HEAP_EXTENSION_START as *mut u8,
+                            memory::HEAP_EXTENSION_SIZE,
+                        ).is_ok()
+                    }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    } else {
+        false
     };
 
     // Exercise allocation, release, and reuse in the kernel free-list heap.
@@ -86,6 +114,40 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     let heap_reuse_ok = heap_reuse_content_ok
         && memory::ALLOCATOR.used() == heap_before_probe;
+
+    // Two individually contiguous allocations must coexist across the initial
+    // 256-KiB region and the mapped extension. They are dropped before the
+    // kernel enables hardware interrupts.
+    let heap_growth_probe_ok = if heap_growth_ready {
+        let heap_growth_before = memory::ALLOCATOR.used();
+        let first = alloc::vec![0xA5_u8; 200 * 1024];
+        let second = alloc::vec![0x5A_u8; 128 * 1024];
+        let extension_start = memory::HEAP_EXTENSION_START as usize;
+        let extension_end = extension_start + memory::HEAP_EXTENSION_SIZE;
+        let first_in_extension =
+            (first.as_ptr() as usize) >= extension_start
+                && (first.as_ptr() as usize) < extension_end;
+        let second_in_extension =
+            (second.as_ptr() as usize) >= extension_start
+                && (second.as_ptr() as usize) < extension_end;
+        let content_ok = first.first() == Some(&0xA5)
+            && second.last() == Some(&0x5A);
+        let capacity_ok = memory::ALLOCATOR.total_capacity()
+            >= memory::INITIAL_HEAP_SIZE + memory::HEAP_EXTENSION_SIZE;
+        let occupied_ok = memory::ALLOCATOR.used() > memory::INITIAL_HEAP_SIZE;
+
+        drop(second);
+        drop(first);
+
+        content_ok
+            && capacity_ok
+            && occupied_ok
+            && (first_in_extension || second_in_extension)
+            && memory::ALLOCATOR.used() == heap_growth_before
+    } else {
+        false
+    };
+
     let heap_used = memory::ALLOCATOR.used();
 
     let framebuffer_info = boot_info.framebuffer.as_ref().map(|buffer| buffer.info());
@@ -127,13 +189,18 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
         let _ = writeln!(
             output,
-            "Free-list heap: {} / 262144 bytes (probe: {}, reuse: {})",
+            "Free-list heap: {} / {} bytes (probe: {}, reuse: {}, mapped extension: {})",
             heap_used,
+            memory::ALLOCATOR.total_capacity(),
             heap_probe_ok,
-            heap_reuse_ok
+            heap_reuse_ok,
+            heap_growth_probe_ok
         );
         if heap_probe_ok && heap_reuse_ok {
             let _ = writeln!(output, "RUSTOS_HEAP_READY");
+        }
+        if heap_growth_probe_ok {
+            let _ = writeln!(output, "RUSTOS_HEAP_GROWN");
         }
 
         match framebuffer_info {
