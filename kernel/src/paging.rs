@@ -25,6 +25,10 @@ pub enum PagingError {
     PageUnmappingFailed,
     FrameRecycleFailed,
     FrameReuseFailed,
+    InvalidVirtualAddress,
+    AddressOverflow,
+    PageAlreadyMapped,
+    RollbackFailed,
 }
 
 /// Adapts the validated RustOS physical-frame source to x86_64's mapper API.
@@ -67,20 +71,7 @@ pub fn initialize(
     physical_memory_offset: u64,
     frame_allocator: &mut RustOsFrameAllocator<'_>,
 ) -> Result<(), PagingError> {
-    let physical_offset = VirtAddr::new(physical_memory_offset);
-
-    let (level_4_frame, _) = Cr3::read();
-    let level_4_virtual_address =
-        physical_offset + level_4_frame.start_address().as_u64();
-
-    // SAFETY: the bootloader maps the complete physical address space at the
-    // configured offset, and CR3 contains the active level-4 table frame.
-    let level_4_table =
-        unsafe { &mut *level_4_virtual_address.as_mut_ptr::<PageTable>() };
-
-    // SAFETY: the pointer above names the active level-4 table and the offset
-    // is the exact physical-memory offset provided by the bootloader.
-    let mut mapper = unsafe { OffsetPageTable::new(level_4_table, physical_offset) };
+    let mut mapper = active_mapper(physical_memory_offset);
 
     let probe_page = Page::<Size4KiB>::containing_address(VirtAddr::new(
         PROBE_VIRTUAL_ADDRESS,
@@ -157,6 +148,205 @@ pub fn initialize(
     // The verification allocation was never mapped, so it can be returned
     // immediately without any additional TLB invalidation.
     adapter.release_frame(recycled_frame)?;
+
+    Ok(())
+}
+
+
+/// Dedicated lower-half virtual range used for the boot-time heap extension.
+pub const HEAP_EXTENSION_VIRTUAL_ADDRESS: u64 = 0x0000_4000_1000_0000;
+
+const PAGE_SIZE: u64 = 4096;
+const LOWER_CANONICAL_END: u64 = 0x0000_8000_0000_0000;
+const HEAP_EXTENSION_PAGES: usize = crate::memory::HEAP_EXTENSION_SIZE / PAGE_SIZE as usize;
+
+/// Constructs a mapper for the active level-4 table.
+///
+/// The active boot page table and the physical-memory mapping live for the
+/// entire kernel lifetime. The returned mapper is short-lived and must not be
+/// used concurrently with another mapper for the same table.
+fn active_mapper(physical_memory_offset: u64) -> OffsetPageTable<'static> {
+    let physical_offset = VirtAddr::new(physical_memory_offset);
+    let (level_4_frame, _) = Cr3::read();
+    let level_4_virtual_address = physical_offset + level_4_frame.start_address().as_u64();
+
+    // SAFETY: the bootloader maps the complete physical address space at this
+    // offset, and CR3 names the active level-4 page table.
+    let level_4_table =
+        unsafe { &mut *level_4_virtual_address.as_mut_ptr::<PageTable>() };
+
+    // SAFETY: the active page table and its bootloader mapping outlive the kernel.
+    unsafe { OffsetPageTable::new(level_4_table, physical_offset) }
+}
+
+/// Maps a 256-KiB kernel heap extension using 64 owned 4-KiB frames.
+///
+/// The mapping is supervisor-only and writable. Existing mappings are checked
+/// before any frame is allocated. If a later mapping fails, completed pages are
+/// unmapped and their data frames are returned to the physical allocator.
+pub fn map_heap_extension(
+    physical_memory_offset: u64,
+    frame_allocator: &mut RustOsFrameAllocator<'_>,
+) -> Result<u64, PagingError> {
+    let mut mapper = active_mapper(physical_memory_offset);
+    map_owned_pages(
+        &mut mapper,
+        frame_allocator,
+        HEAP_EXTENSION_VIRTUAL_ADDRESS,
+        HEAP_EXTENSION_PAGES,
+    )?;
+    Ok(HEAP_EXTENSION_VIRTUAL_ADDRESS)
+}
+
+/// Removes the boot-time heap extension after it has been mapped but before
+/// the heap allocator has accepted allocations from it.
+pub fn unmap_heap_extension(
+    physical_memory_offset: u64,
+    frame_allocator: &mut RustOsFrameAllocator<'_>,
+) -> Result<(), PagingError> {
+    let mut mapper = active_mapper(physical_memory_offset);
+    unmap_owned_pages(
+        &mut mapper,
+        frame_allocator,
+        HEAP_EXTENSION_VIRTUAL_ADDRESS,
+        HEAP_EXTENSION_PAGES,
+    )
+}
+
+fn map_owned_pages(
+    mapper: &mut OffsetPageTable<'_>,
+    frame_allocator: &mut RustOsFrameAllocator<'_>,
+    virtual_start: u64,
+    page_count: usize,
+) -> Result<(), PagingError> {
+    validate_virtual_range(virtual_start, page_count)?;
+
+    // Check the entire range first. This avoids partial changes when the
+    // requested virtual range is already occupied.
+    for index in 0..page_count {
+        let address = virtual_start + index as u64 * PAGE_SIZE;
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+        if mapper.translate_addr(page.start_address()).is_some() {
+            return Err(PagingError::PageAlreadyMapped);
+        }
+    }
+
+    let mut mapped_pages = 0_usize;
+    for index in 0..page_count {
+        let address = virtual_start + index as u64 * PAGE_SIZE;
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+
+        let Some(frame) = frame_allocator.allocate() else {
+            rollback_mapped_pages(mapper, frame_allocator, virtual_start, mapped_pages)?;
+            return Err(PagingError::PhysicalFrameUnavailable);
+        };
+
+        let target_frame =
+            match PhysFrame::<Size4KiB>::from_start_address(PhysAddr::new(frame.start_address())) {
+                Ok(target_frame) => target_frame,
+                Err(_) => {
+                    // SAFETY: this frame was just allocated and has not been mapped.
+                    unsafe { frame_allocator.deallocate(frame) }
+                        .map_err(|_| PagingError::FrameRecycleFailed)?;
+                    rollback_mapped_pages(mapper, frame_allocator, virtual_start, mapped_pages)?;
+                    return Err(PagingError::InvalidPhysicalFrame);
+                }
+            };
+
+        let mapping_result = {
+            let mut adapter = FrameAdapter {
+                inner: frame_allocator,
+            };
+
+            // SAFETY: the range was checked as unmapped, the target frame is
+            // uniquely allocated, and intermediate table frames come from the
+            // same validated physical allocator.
+            unsafe {
+                mapper.map_to(
+                    page,
+                    target_frame,
+                    PageTableFlags::PRESENT | PageTableFlags::WRITABLE,
+                    &mut adapter,
+                )
+            }
+        };
+
+        match mapping_result {
+            Ok(flush) => {
+                flush.flush();
+                mapped_pages += 1;
+            }
+            Err(_) => {
+                // SAFETY: map_to returned an error, so the data frame was not
+                // installed as a mapping and is still exclusively allocated here.
+                unsafe { frame_allocator.deallocate(frame) }
+                    .map_err(|_| PagingError::FrameRecycleFailed)?;
+                rollback_mapped_pages(mapper, frame_allocator, virtual_start, mapped_pages)?;
+                return Err(PagingError::PageMappingFailed);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn rollback_mapped_pages(
+    mapper: &mut OffsetPageTable<'_>,
+    frame_allocator: &mut RustOsFrameAllocator<'_>,
+    virtual_start: u64,
+    mapped_pages: usize,
+) -> Result<(), PagingError> {
+    if mapped_pages == 0 {
+        return Ok(());
+    }
+
+    unmap_owned_pages(mapper, frame_allocator, virtual_start, mapped_pages)
+        .map_err(|_| PagingError::RollbackFailed)
+}
+
+fn unmap_owned_pages(
+    mapper: &mut OffsetPageTable<'_>,
+    frame_allocator: &mut RustOsFrameAllocator<'_>,
+    virtual_start: u64,
+    page_count: usize,
+) -> Result<(), PagingError> {
+    validate_virtual_range(virtual_start, page_count)?;
+
+    for index in (0..page_count).rev() {
+        let address = virtual_start + index as u64 * PAGE_SIZE;
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+        let (frame, flush) = mapper
+            .unmap(page)
+            .map_err(|_| PagingError::PageUnmappingFailed)?;
+        flush.flush();
+
+        let mut adapter = FrameAdapter {
+            inner: frame_allocator,
+        };
+        adapter.release_frame(frame)?;
+    }
+
+    Ok(())
+}
+
+fn validate_virtual_range(
+    virtual_start: u64,
+    page_count: usize,
+) -> Result<(), PagingError> {
+    if page_count == 0 || virtual_start == 0 || virtual_start % PAGE_SIZE != 0 {
+        return Err(PagingError::InvalidVirtualAddress);
+    }
+
+    let byte_length = (page_count as u64)
+        .checked_mul(PAGE_SIZE)
+        .ok_or(PagingError::AddressOverflow)?;
+    let end = virtual_start
+        .checked_add(byte_length)
+        .ok_or(PagingError::AddressOverflow)?;
+
+    if virtual_start >= LOWER_CANONICAL_END || end > LOWER_CANONICAL_END {
+        return Err(PagingError::InvalidVirtualAddress);
+    }
 
     Ok(())
 }

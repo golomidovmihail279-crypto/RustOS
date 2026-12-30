@@ -1,6 +1,7 @@
 use rustos_heap_core::{FreeListAllocator, HeapStorage};
 
-const HEAP_SIZE: usize = 256 * 1024;
+pub const HEAP_SIZE: usize = 256 * 1024;
+pub const HEAP_EXTENSION_SIZE: usize = 256 * 1024;
 
 static HEAP: HeapStorage<HEAP_SIZE> = HeapStorage::new();
 

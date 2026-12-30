@@ -64,12 +64,40 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         .as_ref()
         .map(|allocator| allocator.available_frame_count());
 
-    let paging_ready = match (
-        boot_info.physical_memory_offset.into_option(),
-        physical_allocator.as_mut(),
-    ) {
+    let physical_memory_offset = boot_info.physical_memory_offset.into_option();
+    let paging_ready = match (physical_memory_offset, physical_allocator.as_mut()) {
         (Some(offset), Some(allocator)) => paging::initialize(offset, allocator).is_ok(),
         _ => false,
+    };
+
+    let heap_extension_ready = if paging_ready {
+        match (physical_memory_offset, physical_allocator.as_mut()) {
+            (Some(offset), Some(allocator)) => {
+                match paging::map_heap_extension(offset, allocator) {
+                    Ok(virtual_start) => {
+                        // SAFETY: the returned range consists of 64 newly allocated,
+                        // supervisor-writable pages. It remains mapped for the kernel
+                        // lifetime and is exclusively owned by the global heap.
+                        let registered = unsafe {
+                            memory::ALLOCATOR.add_region(
+                                virtual_start as *mut u8,
+                                memory::HEAP_EXTENSION_SIZE,
+                            )
+                        }
+                        .is_ok();
+
+                        if !registered {
+                            let _ = paging::unmap_heap_extension(offset, allocator);
+                        }
+                        registered
+                    }
+                    Err(_) => false,
+                }
+            }
+            _ => false,
+        }
+    } else {
+        false
     };
 
     // Exercise allocation, release, and reuse in the kernel free-list heap.
@@ -87,6 +115,64 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let heap_reuse_ok = heap_reuse_content_ok
         && memory::ALLOCATOR.used() == heap_before_probe;
     let heap_used = memory::ALLOCATOR.used();
+
+    // Two simultaneous 192-KiB allocations cannot fit in the original 256-KiB
+    // heap region. The probe verifies that the mapped extension is available
+    // to the global allocator, not merely present in the page tables.
+    let heap_growth_probe_ok = if heap_extension_ready {
+        const PROBE_SIZE: usize = 192 * 1024;
+
+        let baseline_used = memory::ALLOCATOR.used();
+        let first = alloc::vec![0x52_u8; PROBE_SIZE];
+        let second = alloc::vec![0x75_u8; PROBE_SIZE];
+
+        let extension_start = paging::HEAP_EXTENSION_VIRTUAL_ADDRESS;
+        let extension_end = extension_start + memory::HEAP_EXTENSION_SIZE as u64;
+        let first_address = first.as_ptr() as u64;
+        let second_address = second.as_ptr() as u64;
+        let first_in_extension =
+            first_address >= extension_start && first_address < extension_end;
+        let second_in_extension =
+            second_address >= extension_start && second_address < extension_end;
+
+        let allocations_span_both_regions = first_in_extension != second_in_extension;
+        let contents_ok = first.first() == Some(&0x52)
+            && first.last() == Some(&0x52)
+            && second.first() == Some(&0x75)
+            && second.last() == Some(&0x75);
+        let capacity_ok = memory::ALLOCATOR.total_capacity()
+            >= memory::HEAP_SIZE + memory::HEAP_EXTENSION_SIZE;
+        let simultaneous_usage_ok = memory::ALLOCATOR.used() >= 2 * PROBE_SIZE;
+
+        drop(first);
+        drop(second);
+        let released_ok = memory::ALLOCATOR.used() == baseline_used;
+
+        let first_again = alloc::vec![0x52_u8; PROBE_SIZE];
+        let second_again = alloc::vec![0x75_u8; PROBE_SIZE];
+        let first_again_address = first_again.as_ptr() as u64;
+        let second_again_address = second_again.as_ptr() as u64;
+        let first_again_in_extension =
+            first_again_address >= extension_start && first_again_address < extension_end;
+        let second_again_in_extension =
+            second_again_address >= extension_start && second_again_address < extension_end;
+        let reuse_ok = first_again_in_extension != second_again_in_extension
+            && first_again.first() == Some(&0x52)
+            && second_again.first() == Some(&0x75);
+
+        drop(first_again);
+        drop(second_again);
+
+        allocations_span_both_regions
+            && contents_ok
+            && capacity_ok
+            && simultaneous_usage_ok
+            && released_ok
+            && reuse_ok
+            && memory::ALLOCATOR.used() == baseline_used
+    } else {
+        false
+    };
 
     let framebuffer_info = boot_info.framebuffer.as_ref().map(|buffer| buffer.info());
     let framebuffer_ready = match boot_info.framebuffer.as_mut() {
@@ -127,13 +213,23 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
         let _ = writeln!(
             output,
-            "Free-list heap: {} / 262144 bytes (probe: {}, reuse: {})",
+            "Free-list heap: {} / {} bytes (probe: {}, reuse: {})",
             heap_used,
+            memory::ALLOCATOR.total_capacity(),
             heap_probe_ok,
             heap_reuse_ok
         );
         if heap_probe_ok && heap_reuse_ok {
             let _ = writeln!(output, "RUSTOS_HEAP_READY");
+        }
+        let _ = writeln!(
+            output,
+            "Mapped heap extension: {} (growth/reuse probe: {})",
+            heap_extension_ready,
+            heap_growth_probe_ok
+        );
+        if heap_growth_probe_ok {
+            let _ = writeln!(output, "RUSTOS_HEAP_GROWTH_READY");
         }
 
         match framebuffer_info {
