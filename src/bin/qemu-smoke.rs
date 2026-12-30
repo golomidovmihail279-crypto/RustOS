@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 const BOOT_MARKER: &str = "RUSTOS_READY";
 const KEYBOARD_MARKER: &str = "Keyboard: PS/2 IRQ enabled";
 const FRAME_MAP_MARKER: &str = "RUSTOS_FRAME_MAP_READY";
+const HEAP_MARKER: &str = "RUSTOS_HEAP_READY";
 const PAGING_MARKER: &str = "RUSTOS_PAGING_READY";
 const TIMER_MARKER: &str = "RUSTOS_TIMER_READY";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -59,6 +60,7 @@ fn main() -> ExitCode {
     let mut kernel_ready = false;
     let mut keyboard_ready = false;
     let mut frame_map_ready = false;
+    let mut heap_ready = false;
     let mut paging_ready = false;
     let mut timer_ready = false;
 
@@ -76,6 +78,9 @@ fn main() -> ExitCode {
                 }
                 if line.contains(FRAME_MAP_MARKER) {
                     frame_map_ready = true;
+                }
+                if line.contains(HEAP_MARKER) {
+                    heap_ready = true;
                 }
                 if line.contains(PAGING_MARKER) {
                     paging_ready = true;
@@ -106,15 +111,16 @@ fn main() -> ExitCode {
     let _ = child.wait();
     let _ = reader.join();
 
-    if kernel_ready && keyboard_ready && frame_map_ready && paging_ready && timer_ready {
-        println!("RustOS QEMU boot, keyboard, physical frame map, page mapping, and PIT interrupt test: PASSED");
+    if kernel_ready && keyboard_ready && frame_map_ready && heap_ready && paging_ready && timer_ready {
+        println!("RustOS QEMU boot, keyboard, reusable heap, physical frame map, page mapping, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, frame map: {}, paging: {}, timer IRQ: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, frame map: {}, paging: {}, timer IRQ: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
+            heap_ready,
             frame_map_ready,
             paging_ready,
             timer_ready
