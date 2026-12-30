@@ -10,12 +10,14 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 #[repr(align(4096))]
 pub struct HeapStorage<const N: usize> {
     bytes: UnsafeCell<[u8; N]>,
+    claimed: AtomicBool,
 }
 
 impl<const N: usize> HeapStorage<N> {
     pub const fn new() -> Self {
         Self {
             bytes: UnsafeCell::new([0; N]),
+            claimed: AtomicBool::new(false),
         }
     }
 }
@@ -108,6 +110,16 @@ impl<const N: usize> FreeListAllocator<N> {
         }
 
         if N < size_of::<FreeBlock>() {
+            return;
+        }
+
+        // A storage region can have exactly one allocator/list owner. Multiple
+        // handles would otherwise maintain independent heads over the same
+        // memory and could hand out overlapping allocations.
+        if self.storage.claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
             return;
         }
 
@@ -476,6 +488,23 @@ mod tests {
         assert!(!recovered.is_null());
         unsafe { ALLOCATOR.dealloc(recovered, layout) };
         assert_eq!(ALLOCATOR.allocation_count(), 0);
+    }
+
+    #[test]
+    fn refuses_a_second_allocator_for_the_same_storage() {
+        static STORAGE: HeapStorage<4096> = HeapStorage::new();
+        static FIRST: FreeListAllocator<4096> = FreeListAllocator::new(&STORAGE);
+        static SECOND: FreeListAllocator<4096> = FreeListAllocator::new(&STORAGE);
+
+        let layout = Layout::from_size_align(64, 8).unwrap();
+        let first = unsafe { FIRST.alloc(layout) };
+        let second = unsafe { SECOND.alloc(layout) };
+
+        assert!(!first.is_null());
+        assert!(second.is_null());
+
+        unsafe { FIRST.dealloc(first, layout) };
+        assert_eq!(FIRST.allocation_count(), 0);
     }
 
     #[test]
