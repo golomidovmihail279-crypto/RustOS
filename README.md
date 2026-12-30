@@ -18,7 +18,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - PS/2 keyboard IRQ input using a bounded lock-free scancode queue; the kernel idles with `sti; hlt`.
 - QEMU launcher and Rust-based QEMU smoke test that validates boot, keyboard-controller initialization, physical frame map, a real 4-KiB virtual-to-physical mapping with read/write verification, and PIT interrupt.
 - Initial no_std Rust HTML tokenizer with unit tests.
-- Initial no_std Rust document model and text-edit operations with unit tests.
+- Initial no_std Rust document model, UTF-8 text editing, and approximate Writer page pagination.
 - GitHub Actions build, unit-test, and QEMU boot-test workflow.
 
 ## Build and run
