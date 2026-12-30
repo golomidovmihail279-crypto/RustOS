@@ -465,10 +465,16 @@ fn append_node<'a>(
 }
 
 fn append_text(nodes: &[DomNode<'_>], output: &mut alloc::string::String) {
-    for node in nodes {
+    let mut pending: Vec<&DomNode<'_>> = nodes.iter().rev().collect();
+
+    while let Some(node) = pending.pop() {
         match node {
             DomNode::Text(text) => output.push_str(text),
-            DomNode::Element(element) => append_text(&element.children, output),
+            DomNode::Element(element) => {
+                for child in element.children.iter().rev() {
+                    pending.push(child);
+                }
+            }
             DomNode::Comment(_) => {}
         }
     }
@@ -478,17 +484,20 @@ fn find_element<'nodes, 'source>(
     nodes: &'nodes [DomNode<'source>],
     wanted: &str,
 ) -> Option<&'nodes Element<'source>> {
-    for node in nodes {
+    let mut pending: Vec<&'nodes DomNode<'source>> = nodes.iter().rev().collect();
+
+    while let Some(node) = pending.pop() {
         if let DomNode::Element(element) = node {
             if element.name.eq_ignore_ascii_case(wanted) {
                 return Some(element);
             }
 
-            if let Some(found) = find_element(&element.children, wanted) {
-                return Some(found);
+            for child in element.children.iter().rev() {
+                pending.push(child);
             }
         }
     }
+
     None
 }
 
@@ -870,5 +879,454 @@ mod css_tests {
 
         assert_eq!(sheet.style_for(element).display, Display::Inline);
         assert_eq!(sheet.style_for(element).color, Color { red: 0, green: 0, blue: 0 });
+    }
+}
+
+
+/// Integer rectangle produced by the browser's first layout pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Content represented by a calculated layout box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LayoutContent {
+    Element(alloc::string::String),
+    Text(alloc::string::String),
+}
+
+/// A box in the RustOS browser's initial block/inline layout tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutBox {
+    pub content: LayoutContent,
+    pub rect: LayoutRect,
+    pub style: ComputedStyle,
+    pub children: Vec<LayoutBox>,
+}
+
+/// Layout output for one HTML document and viewport width.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LayoutDocument {
+    pub viewport_width: u32,
+    pub content_height: u32,
+    pub children: Vec<LayoutBox>,
+}
+
+#[derive(Clone, Copy)]
+struct FlowCursor {
+    x: u32,
+    y: u32,
+    line_height: u32,
+}
+
+/// Calculates a simple software-renderer-friendly layout tree.
+///
+/// Supported behaviour: block stacking, basic inline text flow, character
+/// wrapping, display:none, pixel width/height, uniform margin and padding.
+/// Font metrics are intentionally approximate; this is not CSS 2.1 or browser
+/// layout conformance.
+pub fn calculate_layout(
+    document: &HtmlDocument<'_>,
+    stylesheet: &StyleSheet<'_>,
+    viewport_width: u32,
+) -> LayoutDocument {
+    let viewport_width = viewport_width.max(1);
+    let mut result = LayoutDocument {
+        viewport_width,
+        content_height: 0,
+        children: Vec::new(),
+    };
+    let default_style = ComputedStyle::default();
+    let mut cursor = FlowCursor {
+        x: 0,
+        y: 0,
+        line_height: line_height_for(default_style),
+    };
+
+    for node in &document.children {
+        match node {
+            DomNode::Comment(_) => {}
+            DomNode::Text(text) => {
+                let fragments = layout_text_fragments(
+                    text,
+                    default_style,
+                    0,
+                    viewport_width,
+                    &mut cursor,
+                );
+                result.children.extend(fragments);
+            }
+            DomNode::Element(element) => {
+                let style = stylesheet.style_for(element);
+                if style.display == Display::None {
+                    continue;
+                }
+
+                if cursor.x != 0 {
+                    cursor.y = cursor.y.saturating_add(cursor.line_height);
+                    cursor.x = 0;
+                    cursor.line_height = line_height_for(style);
+                }
+
+                if let Some(layout_box) =
+                    layout_element_box(element, stylesheet, 0, cursor.y, viewport_width, 0)
+                {
+                    cursor.y = layout_box
+                        .rect
+                        .y
+                        .saturating_add(layout_box.rect.height)
+                        .saturating_add(u32::from(style.margin_px));
+                    cursor.x = 0;
+                    cursor.line_height = line_height_for(default_style);
+                    result.children.push(layout_box);
+                }
+            }
+        }
+    }
+
+    if cursor.x != 0 {
+        cursor.y = cursor.y.saturating_add(cursor.line_height);
+    }
+    result.content_height = cursor.y;
+    result
+}
+
+const MAX_LAYOUT_DEPTH: usize = 64;
+
+fn layout_element_box(
+    element: &Element<'_>,
+    stylesheet: &StyleSheet<'_>,
+    x: u32,
+    y: u32,
+    available_width: u32,
+    depth: usize,
+) -> Option<LayoutBox> {
+    if depth >= MAX_LAYOUT_DEPTH {
+        return None;
+    }
+
+    let style = stylesheet.style_for(element);
+    if style.display == Display::None {
+        return None;
+    }
+
+    let margin = u32::from(style.margin_px);
+    let padding = u32::from(style.padding_px);
+    let outer_available = available_width.saturating_sub(margin.saturating_mul(2)).max(1);
+    let box_width = style
+        .width_px
+        .map(u32::from)
+        .unwrap_or(outer_available)
+        .min(outer_available)
+        .max(1);
+    let content_width = box_width.saturating_sub(padding.saturating_mul(2)).max(1);
+    let content_x = x.saturating_add(margin).saturating_add(padding);
+    let box_x = x.saturating_add(margin);
+    let box_y = y.saturating_add(margin);
+    let content_y = box_y.saturating_add(padding);
+    let mut cursor = FlowCursor {
+        x: content_x,
+        y: content_y,
+        line_height: line_height_for(style),
+    };
+    let mut children = Vec::new();
+
+    for child in &element.children {
+        match child {
+            DomNode::Comment(_) => {}
+            DomNode::Text(text) => {
+                let fragments = layout_text_fragments(
+                    text,
+                    style,
+                    content_x,
+                    content_width,
+                    &mut cursor,
+                );
+                children.extend(fragments);
+            }
+            DomNode::Element(child_element) => {
+                let child_style = stylesheet.style_for(child_element);
+                if child_style.display == Display::None {
+                    continue;
+                }
+
+                if child_style.display == Display::Block {
+                    if cursor.x != content_x {
+                        cursor.y = cursor.y.saturating_add(cursor.line_height);
+                        cursor.x = content_x;
+                        cursor.line_height = line_height_for(style);
+                    }
+
+                    if let Some(child_box) = layout_element_box(
+                        child_element,
+                        stylesheet,
+                        content_x,
+                        cursor.y,
+                        content_width,
+                        depth + 1,
+                    ) {
+                        cursor.y = child_box
+                            .rect
+                            .y
+                            .saturating_add(child_box.rect.height)
+                            .saturating_add(u32::from(child_style.margin_px));
+                        cursor.x = content_x;
+                        cursor.line_height = line_height_for(style);
+                        children.push(child_box);
+                    }
+                } else {
+                    let text = child_element.text_content();
+                    let start_x = cursor.x;
+                    let start_y = cursor.y;
+                    let fragments = layout_text_fragments(
+                        &text,
+                        child_style,
+                        content_x,
+                        content_width,
+                        &mut cursor,
+                    );
+
+                    let mut right = start_x;
+                    let mut bottom = start_y;
+                    for fragment in &fragments {
+                        right = right.max(
+                            fragment.rect.x.saturating_add(fragment.rect.width),
+                        );
+                        bottom = bottom.max(
+                            fragment.rect.y.saturating_add(fragment.rect.height),
+                        );
+                    }
+
+                    children.push(LayoutBox {
+                        content: LayoutContent::Element(alloc::string::String::from(child_element.name)),
+                        rect: LayoutRect {
+                            x: start_x,
+                            y: start_y,
+                            width: right.saturating_sub(start_x),
+                            height: bottom.saturating_sub(start_y).max(
+                                line_height_for(child_style),
+                            ),
+                        },
+                        style: child_style,
+                        children: fragments,
+                    });
+                }
+            }
+        }
+    }
+
+    if cursor.x != content_x {
+        cursor.y = cursor.y.saturating_add(cursor.line_height);
+    }
+
+    let content_height = cursor.y.saturating_sub(content_y);
+    let content_height = style.height_px.map(u32::from).unwrap_or(content_height);
+    let box_height = content_height
+        .saturating_add(padding.saturating_mul(2));
+
+    Some(LayoutBox {
+        content: LayoutContent::Element(alloc::string::String::from(element.name)),
+        rect: LayoutRect {
+            x: box_x,
+            y: box_y,
+            width: box_width,
+            height: box_height,
+        },
+        style,
+        children,
+    })
+}
+
+fn layout_text_fragments(
+    text: &str,
+    style: ComputedStyle,
+    content_x: u32,
+    content_width: u32,
+    cursor: &mut FlowCursor,
+) -> Vec<LayoutBox> {
+    let mut fragments = Vec::new();
+    if text.is_empty() {
+        return fragments;
+    }
+
+    let glyph_width = (u32::from(style.font_size_px).saturating_mul(3) / 5).max(1);
+    let line_height = line_height_for(style);
+    let right_edge = content_x.saturating_add(content_width.max(1));
+    cursor.line_height = cursor.line_height.max(line_height);
+
+    let mut line_start = 0usize;
+    let mut line_origin = cursor.x;
+    let mut line_width = 0u32;
+
+    let mut emit_line = |start: usize, end: usize, x: u32, y: u32, width: u32| {
+        if start < end {
+            fragments.push(LayoutBox {
+                content: LayoutContent::Text(alloc::string::String::from(&text[start..end])),
+                rect: LayoutRect {
+                    x,
+                    y,
+                    width: width.max(1),
+                    height: line_height,
+                },
+                style,
+                children: Vec::new(),
+            });
+        }
+    };
+
+    for (byte_index, character) in text.char_indices() {
+        if character == '\n' {
+            emit_line(line_start, byte_index, line_origin, cursor.y, line_width);
+            cursor.y = cursor.y.saturating_add(line_height);
+            cursor.x = content_x;
+            line_origin = content_x;
+            line_width = 0;
+            line_start = byte_index + character.len_utf8();
+            continue;
+        }
+
+        if line_width != 0
+            && line_origin
+                .saturating_add(line_width)
+                .saturating_add(glyph_width)
+                > right_edge
+        {
+            emit_line(line_start, byte_index, line_origin, cursor.y, line_width);
+            cursor.y = cursor.y.saturating_add(line_height);
+            line_origin = content_x;
+            cursor.x = content_x;
+            line_width = 0;
+            line_start = byte_index;
+        }
+
+        line_width = line_width.saturating_add(glyph_width.min(content_width.max(1)));
+    }
+
+    emit_line(line_start, text.len(), line_origin, cursor.y, line_width);
+    cursor.x = line_origin.saturating_add(line_width).min(right_edge);
+    cursor.line_height = cursor.line_height.max(line_height);
+    drop(emit_line);
+    fragments
+}
+
+fn line_height_for(style: ComputedStyle) -> u32 {
+    (u32::from(style.font_size_px).saturating_mul(5) / 4).max(1)
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::{
+        calculate_layout, HtmlDocument, LayoutContent, StyleSheet,
+    };
+
+    #[test]
+    fn stacks_block_elements_vertically() {
+        let document = HtmlDocument::parse(
+            "<body><h1>Title</h1><p>First</p><p>Second</p></body>",
+        );
+        let layout = calculate_layout(&document, &StyleSheet::default(), 320);
+        let body = &layout.children[0];
+
+        assert_eq!(body.rect.width, 320);
+        assert_eq!(body.children.len(), 3);
+
+        let title = &body.children[0];
+        let first = &body.children[1];
+        let second = &body.children[2];
+
+        assert!(title.rect.y < first.rect.y);
+        assert!(first.rect.y < second.rect.y);
+        assert!(layout.content_height >= body.rect.height);
+    }
+
+    #[test]
+    fn omits_display_none_elements() {
+        let document = HtmlDocument::parse(
+            r#"<div><p id="hidden">Hidden</p><p>Visible</p></div>"#,
+        );
+        let stylesheet = StyleSheet::parse("#hidden { display: none; }");
+        let layout = calculate_layout(&document, &stylesheet, 240);
+        let container = &layout.children[0];
+
+        assert_eq!(container.children.len(), 1);
+        assert!(matches!(
+            &container.children[0].content,
+            LayoutContent::Element(name) if name == "p"
+        ));
+    }
+
+    #[test]
+    fn wraps_text_to_the_available_width() {
+        let document = HtmlDocument::parse("<p>abcdefghij</p>");
+        let layout = calculate_layout(&document, &StyleSheet::default(), 40);
+        let paragraph = &layout.children[0];
+
+        assert_eq!(paragraph.children.len(), 3);
+        assert!(paragraph.rect.height >= 60);
+    }
+
+    #[test]
+    fn applies_pixel_width_margin_and_padding() {
+        let document = HtmlDocument::parse(
+            r#"<div style="width: 120px; margin: 8px; padding: 4px">X</div>"#,
+        );
+        let layout = calculate_layout(&document, &StyleSheet::default(), 200);
+        let element = &layout.children[0];
+
+        assert_eq!(element.rect.x, 8);
+        assert_eq!(element.rect.y, 8);
+        assert_eq!(element.rect.width, 120);
+        assert_eq!(element.style.padding_px, 4);
+        assert!(element.rect.height >= 28);
+    }
+
+    #[test]
+    fn applies_block_margins_only_once_between_siblings() {
+        let document = HtmlDocument::parse(
+            r#"<div><p style="margin: 8px">A</p><p style="margin: 8px">B</p></div>"#,
+        );
+        let layout = calculate_layout(&document, &StyleSheet::default(), 240);
+        let container = &layout.children[0];
+        let first = &container.children[0];
+        let second = &container.children[1];
+
+        let first_bottom = first.rect.y + first.rect.height;
+        assert_eq!(second.rect.y, first_bottom + 16);
+    }
+
+    #[test]
+    fn caps_layout_depth_for_deeply_nested_markup() {
+        let mut html = alloc::string::String::new();
+        for _ in 0..100 {
+            html.push_str("<div>");
+        }
+        html.push_str("Text");
+        for _ in 0..100 {
+            html.push_str("</div>");
+        }
+
+        let document = HtmlDocument::parse(&html);
+        let layout = calculate_layout(&document, &StyleSheet::default(), 240);
+
+        assert!(!layout.children.is_empty());
+    }
+
+    #[test]
+    fn wraps_inline_elements_without_losing_their_style() {
+        let document = HtmlDocument::parse(
+            r#"<p>Go <span style="color: red">Rust</span> now</p>"#,
+        );
+        let layout = calculate_layout(&document, &StyleSheet::default(), 200);
+        let paragraph = &layout.children[0];
+        let span = paragraph.children.iter().find(|child| {
+            matches!(&child.content, LayoutContent::Element(name) if name == "span")
+        }).unwrap();
+
+        assert_eq!(span.style.color.red, 255);
+        assert!(!span.children.is_empty());
     }
 }
