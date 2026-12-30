@@ -156,8 +156,8 @@ fn create_fat32_test_disk() -> std::io::Result<PathBuf> {
     const SECTOR_BYTES: u64 = 512;
     const FAT_START: u64 = 32;
     const FAT_SECTORS: u32 = 600;
-    const SECOND_FAT_START: u64 = FAT_START + u64::from(FAT_SECTORS);
-    const DATA_START: u64 = FAT_START + 2 * u64::from(FAT_SECTORS);
+    const SECOND_FAT_START: u64 = FAT_START + (FAT_SECTORS as u64);
+    const DATA_START: u64 = FAT_START + 2 * (FAT_SECTORS as u64);
 
     let path = std::env::temp_dir().join(format!(
         "rustos-fat32-smoke-{}.img",

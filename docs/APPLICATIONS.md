@@ -19,7 +19,7 @@ The first useful release will display local HTML and simple text pages. Full mod
 
 ## Storage
 
-The `rustos-fat32-core` crate provides read-only FAT32 volume mounting, 8.3 short-name lookup, nested directory traversal, cluster-chain validation, and bounded file reads through a `BlockDevice` trait. It does not include physical disk controller drivers, long-file-name (LFN) support, writes, partition-table discovery, or caching yet.
+The `rustos-fat32-core` crate provides read-only FAT32 volume mounting, 8.3 short-name lookup, nested directory traversal, cluster-chain validation, and bounded file reads through a `BlockDevice` trait. The `rustos-ata-pio` crate supplies legacy IDE PIO LBA28 sector reads and plugs into that interface. AHCI/LBA48, DMA, long-file-name (LFN) support, writes, partition-table discovery, and caching are not implemented yet.
 
 ## Office suite
 

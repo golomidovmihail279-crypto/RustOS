@@ -11,7 +11,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - Freestanding x86_64 kernel using no_std and no_main.
 - Legacy BIOS disk image generated with the Rust bootloader project.
 - Kernel entry point using bootloader_api.
-- COM1 serial diagnostics, usable-memory-map reporting, a tested Rust 4-KiB physical frame allocator, a coalescing 256-KiB free-list heap, an initial page-table mapper, a fixed-capacity Rust task scheduling policy core, and a read-only FAT32 core behind a block-device interface.
+- COM1 serial diagnostics, usable-memory-map reporting, a tested Rust 4-KiB physical frame allocator, a coalescing 256-KiB free-list heap, an initial page-table mapper, a fixed-capacity Rust task scheduling policy core, and a read-only FAT32 core connected to a legacy ATA PIO LBA28 driver.
 - Simple startup splash drawn through the bootloader framebuffer.
 - Read-only PCI device enumeration.
 - Basic IDT exception handlers, legacy 8259 PIC remapping, and a 100 Hz PIT timer.

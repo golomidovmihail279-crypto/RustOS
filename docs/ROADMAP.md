@@ -39,7 +39,9 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Paging and virtual memory management
 - [ ] Block-device interface
 - [x] Read-only no_std FAT32 parser core with 8.3 lookup and bounded file reads
-- [ ] Long-file-name support, partition discovery, FAT32 writes, and physical storage controller driver
+- [x] Legacy ATA PIO LBA28 sector reads through a block-device interface
+- [ ] AHCI/LBA48 and DMA drivers
+- [ ] Long-file-name support, partition discovery, FAT32 writes, and caching
 - [ ] Writable filesystem
 - [x] Fixed-capacity no_std round-robin task policy core (ready, running, blocked, exited, reap)
 - [ ] Kernel context switching, task stacks, and user/kernel address-space separation
