@@ -465,10 +465,16 @@ fn append_node<'a>(
 }
 
 fn append_text(nodes: &[DomNode<'_>], output: &mut alloc::string::String) {
-    for node in nodes {
+    let mut pending: Vec<&DomNode<'_>> = nodes.iter().rev().collect();
+
+    while let Some(node) = pending.pop() {
         match node {
             DomNode::Text(text) => output.push_str(text),
-            DomNode::Element(element) => append_text(&element.children, output),
+            DomNode::Element(element) => {
+                for child in element.children.iter().rev() {
+                    pending.push(child);
+                }
+            }
             DomNode::Comment(_) => {}
         }
     }
@@ -478,17 +484,20 @@ fn find_element<'nodes, 'source>(
     nodes: &'nodes [DomNode<'source>],
     wanted: &str,
 ) -> Option<&'nodes Element<'source>> {
-    for node in nodes {
+    let mut pending: Vec<&'nodes DomNode<'source>> = nodes.iter().rev().collect();
+
+    while let Some(node) = pending.pop() {
         if let DomNode::Element(element) = node {
             if element.name.eq_ignore_ascii_case(wanted) {
                 return Some(element);
             }
 
-            if let Some(found) = find_element(&element.children, wanted) {
-                return Some(found);
+            for child in element.children.iter().rev() {
+                pending.push(child);
             }
         }
     }
+
     None
 }
 
@@ -964,13 +973,13 @@ pub fn calculate_layout<'a>(
                 }
 
                 if let Some(layout_box) =
-                    layout_element_box(element, stylesheet, 0, cursor.y, viewport_width)
+                    layout_element_box(element, stylesheet, 0, cursor.y, viewport_width, 0)
                 {
                     cursor.y = layout_box
                         .rect
                         .y
                         .saturating_add(layout_box.rect.height)
-                        .saturating_add(u32::from(style.margin_px).saturating_mul(2));
+                        .saturating_add(u32::from(style.margin_px));
                     cursor.x = 0;
                     cursor.line_height = line_height_for(default_style);
                     result.children.push(layout_box);
@@ -986,13 +995,20 @@ pub fn calculate_layout<'a>(
     result
 }
 
+const MAX_LAYOUT_DEPTH: usize = 64;
+
 fn layout_element_box<'a>(
     element: &'a Element<'a>,
     stylesheet: &StyleSheet<'_>,
     x: u32,
     y: u32,
     available_width: u32,
+    depth: usize,
 ) -> Option<LayoutBox<'a>> {
+    if depth >= MAX_LAYOUT_DEPTH {
+        return None;
+    }
+
     let style = stylesheet.style_for(element);
     if style.display == Display::None {
         return None;
@@ -1051,14 +1067,13 @@ fn layout_element_box<'a>(
                         content_x,
                         cursor.y,
                         content_width,
+                        depth + 1,
                     ) {
                         cursor.y = child_box
                             .rect
                             .y
                             .saturating_add(child_box.rect.height)
-                            .saturating_add(
-                                u32::from(child_style.margin_px).saturating_mul(2),
-                            );
+                            .saturating_add(u32::from(child_style.margin_px));
                         cursor.x = content_x;
                         cursor.line_height = line_height_for(style);
                         children.push(child_box);
@@ -1266,6 +1281,37 @@ mod layout_tests {
         assert_eq!(element.rect.width, 120);
         assert_eq!(element.style.padding_px, 4);
         assert!(element.rect.height >= 28);
+    }
+
+    #[test]
+    fn applies_block_margins_only_once_between_siblings() {
+        let document = HtmlDocument::parse(
+            r#"<div><p style="margin: 8px">A</p><p style="margin: 8px">B</p></div>"#,
+        );
+        let layout = calculate_layout(&document, &StyleSheet::default(), 240);
+        let container = &layout.children[0];
+        let first = &container.children[0];
+        let second = &container.children[1];
+
+        let first_bottom = first.rect.y + first.rect.height;
+        assert_eq!(second.rect.y, first_bottom + 16);
+    }
+
+    #[test]
+    fn caps_layout_depth_for_deeply_nested_markup() {
+        let mut html = alloc::string::String::new();
+        for _ in 0..100 {
+            html.push_str("<div>");
+        }
+        html.push_str("Text");
+        for _ in 0..100 {
+            html.push_str("</div>");
+        }
+
+        let document = HtmlDocument::parse(&html);
+        let layout = calculate_layout(&document, &StyleSheet::default(), 240);
+
+        assert!(!layout.children.is_empty());
     }
 
     #[test]

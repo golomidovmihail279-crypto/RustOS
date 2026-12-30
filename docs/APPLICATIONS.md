@@ -4,13 +4,13 @@ All first-party applications are planned as Rust programs. They will use RustOS 
 
 ## Browser
 
-Implemented foundation: a no_std Rust HTML tokenizer in apps/browser-core, with tests for tags, text, comments, doctypes, attributes, void elements, and UTF-8 text. It is not yet a standards-complete parser and cannot fetch or display websites.
+Implemented foundation: a no_std Rust HTML tokenizer, lightweight DOM, simple CSS selector/style parser, and an initial block/inline layout pass in apps/browser-core. The layout pass handles basic block stacking, text wrapping, pixel width/height, uniform margin/padding, and display:none. It is not yet a standards-complete parser or renderer and cannot fetch or display websites.
 
 The browser is a major project of its own. Its planned Rust components are:
 
 - HTTP and HTTPS networking, certificate validation, cookies, and cache.
 - HTML parsing and DOM.
-- CSS parser, style cascade, and layout.
+- Expand CSS parser, style cascade, and layout beyond the current limited subset.
 - Software page renderer for old graphics hardware.
 - JavaScript execution through a Rust engine such as Boa, after process isolation exists.
 - Tabs, history, downloads, bookmarks, and settings.
