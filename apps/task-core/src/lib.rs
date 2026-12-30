@@ -177,7 +177,7 @@ mod tests {
         assert_eq!(s.schedule_next(), Some(a));
         assert_eq!(s.exit_current(), Ok(a));
         assert_eq!(s.schedule_next(), Some(b));
-        assert_eq!(s.reap(a), Err(SchedulerError::TaskNotExited));
+        assert_eq!(s.reap(b), Err(SchedulerError::TaskNotExited));
         assert_eq!(s.exit_current(), Ok(b));
         s.reap(a).unwrap(); s.reap(b).unwrap();
         assert_eq!(s.occupied_count(), 0);
