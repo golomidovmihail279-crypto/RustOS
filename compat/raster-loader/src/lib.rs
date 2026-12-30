@@ -280,6 +280,7 @@ fn apply_x64_relocations(
 mod tests {
     use super::{map_pe32_plus, LoaderError};
     use alloc::vec;
+    use alloc::vec::Vec;
     use raster_pe::PeArchitecture;
 
     const PE_OFFSET: usize = 0x80;
