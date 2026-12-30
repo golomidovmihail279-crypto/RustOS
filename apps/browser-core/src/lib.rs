@@ -1209,6 +1209,7 @@ fn layout_text_fragments(
     emit_line(line_start, text.len(), line_origin, cursor.y, line_width);
     cursor.x = line_origin.saturating_add(line_width).min(right_edge);
     cursor.line_height = cursor.line_height.max(line_height);
+    drop(emit_line);
     fragments
 }
 
@@ -1322,7 +1323,7 @@ mod layout_tests {
         let layout = calculate_layout(&document, &StyleSheet::default(), 200);
         let paragraph = &layout.children[0];
         let span = paragraph.children.iter().find(|child| {
-            child.content == LayoutContent::Element("span")
+            matches!(&child.content, LayoutContent::Element(name) if name == "span")
         }).unwrap();
 
         assert_eq!(span.style.color.red, 255);
