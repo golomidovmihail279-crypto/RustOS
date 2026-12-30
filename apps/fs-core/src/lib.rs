@@ -7,6 +7,7 @@ const FAT32_MASK: u32 = 0x0FFF_FFFF;
 const FAT32_EOC_MIN: u32 = 0x0FFF_FFF8;
 const FAT32_BAD_CLUSTER: u32 = 0x0FFF_FFF7;
 const FAT32_RESERVED_MIN: u32 = 0x0FFF_FFF0;
+const FAT32_MIN_CLUSTER_COUNT: u64 = 65_525;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockIoError { Io }
@@ -102,7 +103,7 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
         if data_start >= volume_sectors { return Err(FsError::InvalidVolume); }
 
         let clusters = (volume_sectors - data_start) / u64::from(sectors_per_cluster);
-        if clusters == 0 || clusters > 0x0FFF_FFED {
+        if clusters < FAT32_MIN_CLUSTER_COUNT || clusters > 0x0FFF_FFED {
             return Err(FsError::InvalidVolume);
         }
         let cluster_count = clusters as u32;
@@ -162,6 +163,11 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
         let mut visited = 0u32;
 
         while copied < file_size {
+            visited = visited.saturating_add(1);
+            if visited > self.cluster_count {
+                return Err(FsError::ClusterChainTooLong);
+            }
+
             let first_sector = self.cluster_first_sector(cluster)?;
             for sector_offset in 0..self.sectors_per_cluster {
                 if copied == file_size { break; }
@@ -173,11 +179,14 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
             }
 
             if copied < file_size {
-                visited = visited.saturating_add(1);
-                if visited >= self.cluster_count { return Err(FsError::ClusterChainTooLong); }
                 match self.next_cluster(cluster)? {
                     ClusterLink::End => return Err(FsError::PrematureEndOfChain),
-                    ClusterLink::Next(next) => cluster = next,
+                    ClusterLink::Next(next) => {
+                        if visited >= self.cluster_count {
+                            return Err(FsError::ClusterChainTooLong);
+                        }
+                        cluster = next;
+                    }
                 }
             }
         }
@@ -222,7 +231,12 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
             }
 
             visited = visited.saturating_add(1);
-            if visited >= self.cluster_count { return Err(FsError::ClusterChainTooLong); }
+            if visited >= self.cluster_count {
+                match self.next_cluster(cluster)? {
+                    ClusterLink::End => return Ok(None),
+                    ClusterLink::Next(_) => return Err(FsError::ClusterChainTooLong),
+                }
+            }
             match self.next_cluster(cluster)? {
                 ClusterLink::End => return Ok(None),
                 ClusterLink::Next(next) => cluster = next,
@@ -486,6 +500,62 @@ mod tests {
         assert_eq!(fs.read_file("DOCS", &mut [0_u8; 16]), Err(FsError::IsDirectory));
         assert_eq!(fs.read_file("long filename.txt", &mut [0_u8; 16]), Err(FsError::UnsupportedName));
     }
+    #[test]
+    fn rejects_volumes_below_the_fat32_cluster_count_minimum() {
+        let mut disk = FakeDisk::new();
+        let mut boot = [0_u8; SECTOR_SIZE];
+        put_u16(&mut boot, 11, 512);
+        boot[13] = 1;
+        put_u16(&mut boot, 14, 32);
+        boot[16] = 2;
+        put_u32(&mut boot, 32, 11_232);
+        put_u32(&mut boot, 36, 600);
+        put_u32(&mut boot, 44, 2);
+        boot[510] = 0x55;
+        boot[511] = 0xAA;
+        disk.write(0, boot);
+
+        assert_eq!(
+            Fat32::mount(&mut disk, 0, 70_000).err(),
+            Some(FsError::InvalidVolume)
+        );
+    }
+
+    #[test]
+    fn rejects_a_fat_too_small_for_the_volume_cluster_count() {
+        let mut disk = FakeDisk::new();
+        let mut boot = [0_u8; SECTOR_SIZE];
+        put_u16(&mut boot, 11, 512);
+        boot[13] = 1;
+        put_u16(&mut boot, 14, 32);
+        boot[16] = 2;
+        put_u32(&mut boot, 32, 70_000);
+        put_u32(&mut boot, 36, 1);
+        put_u32(&mut boot, 44, 2);
+        boot[510] = 0x55;
+        boot[511] = 0xAA;
+        disk.write(0, boot);
+
+        assert_eq!(
+            Fat32::mount(&mut disk, 0, 70_000).err(),
+            Some(FsError::InvalidFat)
+        );
+    }
+
+    #[test]
+    fn reports_premature_end_of_chain_when_a_file_is_truncated() {
+        let mut disk = FakeDisk::new();
+        disk.add_entry(2, 0, &BIG, 0x20, 3, 600);
+        disk.write(1233, [b'A'; SECTOR_SIZE]);
+        disk.set_fat(3, 0x0FFF_FFFF);
+
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        assert_eq!(
+            fs.read_file("BIG.BIN", &mut [0_u8; 600]),
+            Err(FsError::PrematureEndOfChain)
+        );
+    }
+
     #[test]
     fn validates_partition_bounds_and_boot_sector() {
         let mut disk = FakeDisk::new();
