@@ -54,6 +54,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Add per-process address-space ownership/destruction, general user-page mapping, page-fault handling, and SMP-safe permission enforcement
 - [ ] Complete virtual-memory management: address spaces, page faults, general mapping APIs, and user mappings
 - [x] Basic interrupt descriptor table and common exception handlers
+- [x] Print page-fault CR2, error flags, and CPU interrupt frame before fail-stop
 - [x] PIT timer at 100 Hz on the legacy 8259 PIC
 - [x] PS/2 keyboard IRQ input with a bounded lock-free scancode queue
 - [ ] Basic text console

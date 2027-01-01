@@ -470,6 +470,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             security_features.smap
         );
         let _ = writeln!(output, "RUSTOS_SECURITY_READY");
+        let _ = writeln!(output, "RUSTOS_EXCEPTION_DIAGNOSTICS_READY");
         let _ = writeln!(
             output,
             "Double-fault IST: {} bytes, slot {}, guard pages unmapped: {}",

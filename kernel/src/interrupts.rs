@@ -1,4 +1,6 @@
+use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
+use rustos_exception_core::PageFaultFlags;
 use x86_64::instructions::port::Port;
 use x86_64::structures::idt::{
     InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode,
@@ -87,29 +89,81 @@ extern "x86-interrupt" fn breakpoint_handler(_frame: InterruptStackFrame) {
     // A breakpoint is recoverable; returning resumes at the next instruction.
 }
 
-extern "x86-interrupt" fn fatal_exception(_frame: InterruptStackFrame) {
+extern "x86-interrupt" fn fatal_exception(frame: InterruptStackFrame) {
+    report_exception("Unrecoverable CPU exception", &frame, None);
     halt_forever();
 }
 
 extern "x86-interrupt" fn fatal_exception_with_code(
-    _frame: InterruptStackFrame,
-    _error_code: u64,
+    frame: InterruptStackFrame,
+    error_code: u64,
 ) {
+    report_exception("Unrecoverable CPU exception with error code", &frame, Some(error_code));
     halt_forever();
 }
 
 extern "x86-interrupt" fn page_fault_handler(
-    _frame: InterruptStackFrame,
-    _error_code: PageFaultErrorCode,
+    frame: InterruptStackFrame,
+    error_code: PageFaultErrorCode,
 ) {
+    let fault_address = read_cr2();
+    let flags = PageFaultFlags::decode(error_code.bits());
+
+    if let Some(mut output) = crate::serial() {
+        let _ = writeln!(
+            output,
+            "RUSTOS PAGE FAULT: CR2={:#018x}, error={:#010x}, present={}, write={}, user={}, reserved={}, instruction_fetch={}, protection_key={}, shadow_stack={}, sgx={}, rmp={}",
+            fault_address,
+            error_code.bits(),
+            flags.protection_violation,
+            flags.caused_by_write,
+            flags.user_mode,
+            flags.malformed_page_table,
+            flags.instruction_fetch,
+            flags.protection_key,
+            flags.shadow_stack,
+            flags.sgx,
+            flags.rmp
+        );
+        let _ = writeln!(output, "Faulting interrupt frame: {:#?}", frame);
+    }
+
     halt_forever();
 }
 
 extern "x86-interrupt" fn double_fault_handler(
-    _frame: InterruptStackFrame,
-    _error_code: u64,
+    frame: InterruptStackFrame,
+    error_code: u64,
 ) -> ! {
+    report_exception("DOUBLE FAULT", &frame, Some(error_code));
     halt_forever()
+}
+
+fn report_exception(
+    label: &str,
+    frame: &InterruptStackFrame,
+    error_code: Option<u64>,
+) {
+    if let Some(mut output) = crate::serial() {
+        let _ = writeln!(output, "RUSTOS EXCEPTION: {label}");
+        if let Some(code) = error_code {
+            let _ = writeln!(output, "Error code: {code:#018x}");
+        }
+        let _ = writeln!(output, "Interrupt frame: {:#?}", frame);
+    }
+}
+
+fn read_cr2() -> u64 {
+    let value: u64;
+    // SAFETY: reading CR2 is permitted at kernel privilege level and has no side effects.
+    unsafe {
+        core::arch::asm!(
+            "mov {}, cr2",
+            out(reg) value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    value
 }
 
 fn halt_forever() -> ! {
