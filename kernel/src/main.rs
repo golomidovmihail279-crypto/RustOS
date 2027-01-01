@@ -577,6 +577,96 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         );
     }
 
+    // Validate the final user-mode test image before attempting the privilege
+    // transition: one RX code page, one RW/NX stack page, and one unmapped guard.
+    let ring3_code_valid = isolated_address_space
+        .validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_CODE_ADDRESS,
+            1,
+            UserAccess::Execute,
+        )
+        .is_err();
+    // Map the executable byte and the stack into the private process root.
+    if let Some(allocator) = physical_allocator.as_mut() {
+        isolated_address_space
+            .map_user_executable_page(
+                physical_offset,
+                allocator,
+                paging::RING3_PROBE_CODE_ADDRESS,
+                &[0xCC],
+            )
+            .unwrap_or_else(|error| panic!("Could not map Ring-3 probe code: {:?}", error));
+        isolated_address_space
+            .map_user_stack_page(
+                physical_offset,
+                allocator,
+                paging::RING3_PROBE_STACK_ADDRESS,
+            )
+            .unwrap_or_else(|error| panic!("Could not map Ring-3 probe stack: {:?}", error));
+    } else {
+        panic!("Physical frame allocator unavailable for Ring-3 probe mappings");
+    }
+
+    ring3_code_valid = isolated_address_space
+        .validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_CODE_ADDRESS,
+            1,
+            UserAccess::Execute,
+        )
+        .is_ok();
+    let ring3_code_write_rejected = matches!(
+        isolated_address_space.validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_CODE_ADDRESS,
+            1,
+            UserAccess::Write,
+        ),
+        Err(UserAccessError::NotWritable)
+    );
+    let ring3_stack_write_valid = isolated_address_space
+        .validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_STACK_ADDRESS,
+            8,
+            UserAccess::Write,
+        )
+        .is_ok();
+    let ring3_stack_execute_rejected = matches!(
+        isolated_address_space.validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_STACK_ADDRESS,
+            8,
+            UserAccess::Execute,
+        ),
+        Err(UserAccessError::NotExecutable)
+    );
+    let ring3_guard_unmapped = matches!(
+        isolated_address_space.validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_GUARD_ADDRESS,
+            1,
+            UserAccess::Read,
+        ),
+        Err(UserAccessError::UnmappedPage)
+    );
+
+    if !ring3_code_valid
+        || !ring3_code_write_rejected
+        || !ring3_stack_write_valid
+        || !ring3_stack_execute_rejected
+        || !ring3_guard_unmapped
+    {
+        panic!("Ring-3 RX code, RW/NX stack, or guard-page verification failed");
+    }
+    if let Some(mut output) = serial() {
+        let _ = writeln!(
+            output,
+            "RUSTOS_RING3_PROBE_READY code_rx=true stack_rw_nx=true guard_unmapped=true"
+        );
+    }
+
     // Transfer ownership of the bootloader framebuffer into the long-lived
     // console. The buffer remains mapped for the lifetime of the kernel.
     let desktop_stats = framebuffer::DesktopStats {
