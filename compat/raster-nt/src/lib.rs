@@ -962,6 +962,14 @@ mod tests {
             .unwrap();
         address_space
             .map(MemoryRegion {
+                base: 0x805000,
+                size: 0x4000,
+                protection: MemoryProtection::READ_WRITE,
+                kind: MemoryRegionKind::Stack,
+            })
+            .unwrap();
+        address_space
+            .map(MemoryRegion {
                 base: 0x900000,
                 size: PAGE_SIZE,
                 protection: MemoryProtection::READ_WRITE,
@@ -1052,6 +1060,28 @@ mod tests {
                 &address_space,
             ),
             Err(NtStatus::INVALID_PAGE_PROTECTION)
+        );
+        assert_eq!(
+            threads.spawn(
+                &process,
+                0x401000,
+                0,
+                0x800000,
+                0x901000,
+                &address_space,
+            ),
+            Err(NtStatus::CONFLICTING_ADDRESSES)
+        );
+        assert_eq!(
+            threads.spawn(
+                &process,
+                0x401000,
+                0,
+                0x805000,
+                0x900000,
+                &address_space,
+            ),
+            Err(NtStatus::CONFLICTING_ADDRESSES)
         );
     }
 
