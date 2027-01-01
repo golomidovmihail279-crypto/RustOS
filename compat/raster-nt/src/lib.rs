@@ -37,7 +37,7 @@ impl NtStatus {
         Self(value)
     }
 
-    pub const fn raw(self) -> u64 {
+    pub const fn raw(self) -> u32 {
         self.0
     }
 
@@ -117,7 +117,7 @@ impl NtHandle {
         Self(raw)
     }
 
-    pub const fn raw(self) -> u32 {
+    pub const fn raw(self) -> u64 {
         self.0
     }
 }
@@ -150,7 +150,7 @@ impl HandleSlot {
 
 /// A bounded, allocation-free NT handle table.
 ///
-/// The upper 16 bits of a handle are its generation; the lower 16 bits contain
+/// The upper 32 bits of a handle are its generation; the lower 32 bits contain
 /// a one-based slot index. Closing a handle changes the generation so stale
 /// values cannot refer to a subsequently reused slot.
 pub struct HandleTable<const N: usize> {
