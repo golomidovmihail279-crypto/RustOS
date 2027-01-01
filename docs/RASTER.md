@@ -1,6 +1,6 @@
-**Status: early development.** Raster can inspect PE32/PE32+ files and map a bounded PE32+ image buffer. The new `raster-nt` core provides NTSTATUS values, a fixed-capacity generation-checked handle table, process lifecycle metadata, and bounded user virtual-memory region descriptors with W^X and guard-page validation. None of these components currently creates a kernel process, installs process page tables, resolves imported Windows APIs, or executes machine code.
+# Raster — Windows application compatibility
 
-**Status: early development. A safe PE32/PE32+ parser can inspect headers, sections, imports, exports, forwarded exports, and base-relocation entries; it does not load or execute Windows programs.**
+**Status: early development.** Raster can inspect PE32/PE32+ files and map a bounded PE32+ image buffer. The `raster-nt` core provides NTSTATUS values, a fixed-capacity 64-bit generation-checked handle table, process lifecycle metadata, and bounded user virtual-memory region descriptors with W^X and guard-page validation. None of these components currently creates a kernel process, installs process page tables, resolves imported Windows APIs, or executes machine code.
 
 Raster is the planned RustOS compatibility runtime for running selected Windows user-mode applications and games directly on RustOS.
 
