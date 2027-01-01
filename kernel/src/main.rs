@@ -22,6 +22,7 @@ use core::alloc::Layout;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use rustos_memory_core::{FrameAllocator, MemoryRegion as RustOsMemoryRegion};
+use rustos_vm_core::PagePermissions;
 use uart_16550::backend::PioBackend;
 use uart_16550::{Config, Uart16550Tty};
 
@@ -78,7 +79,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // The kernel VM manager connects region metadata to real page-table mappings.
     // Its probe remains supervisor-only and reserves unmapped guard pages.
-    let kernel_vm = if paging_ready {
+    let mut kernel_vm = if paging_ready {
         match (physical_memory_offset, physical_allocator.as_mut()) {
             (Some(offset), Some(allocator)) => vm::KernelVm::<16>::initialize_probe(offset, allocator).ok(),
             _ => None,
@@ -198,7 +199,66 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     };
 
     let keyboard_ready = keyboard::enable_controller();
-    gdt::init();
+
+    let stack_pages = (gdt::double_fault_stack_size() as u64) / 4096;
+    let double_fault_stack_region = match (
+        physical_memory_offset,
+        physical_allocator.as_mut(),
+        kernel_vm.as_mut(),
+    ) {
+        (Some(offset), Some(allocator), Some(manager)) => manager
+            .allocate_kernel_region(
+                offset,
+                allocator,
+                stack_pages,
+                PagePermissions::KERNEL_READ_WRITE,
+                1,
+                1,
+            )
+            .ok(),
+        _ => None,
+    };
+    let double_fault_stack_region = double_fault_stack_region
+        .unwrap_or_else(|| panic!("Could not allocate guarded double-fault stack"));
+
+    let Some(physical_offset) = physical_memory_offset else {
+        panic!("Physical memory mapping unavailable for double-fault stack");
+    };
+    let guard_before = double_fault_stack_region.reservation_range().start();
+    let guard_after = double_fault_stack_region.mapped_end();
+    let double_fault_guards_ready =
+        !paging::is_mapped(physical_offset, guard_before)
+            && !paging::is_mapped(physical_offset, guard_after);
+    if !double_fault_guards_ready {
+        if let (Some(allocator), Some(manager)) =
+            (physical_allocator.as_mut(), kernel_vm.as_mut())
+        {
+            let _ = manager.release_kernel_region(
+                physical_offset,
+                allocator,
+                double_fault_stack_region.id(),
+            );
+        }
+        panic!("Double-fault stack guard page unexpectedly mapped");
+    }
+
+    let stack_size = usize::try_from(double_fault_stack_region.mapped_len())
+        .unwrap_or_else(|_| panic!("Double-fault stack size overflow"));
+    if stack_size != gdt::double_fault_stack_size() {
+        panic!("Unexpected double-fault stack size");
+    }
+
+    // Clear the entire stack before it becomes active so old physical-frame
+    // contents cannot leak into an exception handler's stack memory.
+    let stack_start = double_fault_stack_region.start() as *mut u8;
+    for offset in 0..stack_size {
+        // SAFETY: the VM manager created writable supervisor pages covering
+        // this exact range; the adjacent guard pages were checked as unmapped.
+        unsafe { stack_start.add(offset).write_volatile(0) };
+    }
+
+    gdt::init(double_fault_stack_region.mapped_end())
+        .unwrap_or_else(|error| panic!("Could not install double-fault IST: {:?}", error));
     interrupts::init(keyboard_ready);
 
     let mut uart = serial();
@@ -218,7 +278,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             security_features.smap
         );
         let _ = writeln!(output, "RUSTOS_SECURITY_READY");
-        let _ = writeln!(output, "Double-fault IST: {} bytes, slot {}", gdt::double_fault_stack_size(), gdt::double_fault_ist_index());
+        let _ = writeln!(
+            output,
+            "Double-fault IST: {} bytes, slot {}, guard pages unmapped: {}",
+            gdt::double_fault_stack_size(),
+            gdt::double_fault_ist_index(),
+            double_fault_guards_ready
+        );
         let _ = writeln!(output, "RUSTOS_DOUBLE_FAULT_IST_READY");
         let _ = writeln!(output, "Architecture: x86_64");
         let _ = writeln!(output, "Boot path: Legacy BIOS");

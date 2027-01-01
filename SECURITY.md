@@ -15,7 +15,7 @@ No security control is considered complete until it has an implementation, negat
 - SMEP and SMAP are enabled when reported by CPUID. They are optional because the first hardware target is an older x86_64 laptop.
 - The VM policy rejects writable+executable regions. Kernel data mappings use NX; guard pages remain unmapped.
 - The QEMU smoke test requires the NX and write-protect indicators to be present in the serial boot log.
-- The kernel installs a dedicated 16-KiB double-fault stack through the x86_64 TSS/IST and checks that setup during QEMU boot.
+- The kernel allocates a dedicated 16-KiB writable/NX double-fault stack through the kernel VM manager, places an unmapped guard page on either side, clears the stack memory before use, and installs it through the x86_64 TSS/IST. QEMU checks both guard pages and the IST boot marker.
 - The standalone rustos-security-core crate provides a fixed-capacity capability table with opaque generation handles bound to a specific principal, per-resource rights, subset-only cross-principal delegation, per-process revocation, and resource-wide revocation. The task scheduling policy maps non-reused TaskIds to these principals and exposes a termination operation that revokes capabilities owned by the exiting task. These are policy-layer controls, not yet kernel syscall or hardware-resource enforcement.
 
 These protections reduce memory-corruption impact. They do not prove the absence of bugs, and they do not isolate applications because user-mode processes do not exist yet.

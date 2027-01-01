@@ -113,7 +113,8 @@ fn main() -> ExitCode {
                 }
                 if line.contains("Double-fault IST:") {
                     double_fault_ist_configuration_ready =
-                        line.contains("16384 bytes, slot 0");
+                        line.contains("16384 bytes, slot 0")
+                            && line.contains("guard pages unmapped: true");
                 }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
@@ -154,7 +155,7 @@ fn main() -> ExitCode {
         && double_fault_ist_configuration_ready
         && timer_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU memory protections, double-fault IST, and PIT interrupt test: PASSED");
+        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU memory protections, guarded double-fault IST, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(

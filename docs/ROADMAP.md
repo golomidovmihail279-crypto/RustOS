@@ -24,8 +24,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Require NX support and enable EFER.NXE before kernel paging setup
 - [x] Enable supervisor write-protect (CR0.WP) before kernel allocations
 - [x] Enable SMEP and SMAP when the CPU advertises support
-- [x] Add a dedicated 16-KiB double-fault interrupt stack through the TSS/IST
-- [ ] Add guard pages and stack canaries for kernel and user stacks
+- [x] Add a dedicated 16-KiB double-fault interrupt stack through the TSS/IST, allocated as writable/NX VM pages with unmapped guard pages on both sides
+- [ ] Add stack canaries and guard-paged general-purpose kernel/user stacks
 - [ ] Enforce W^X across every kernel and user mapping through one page-permission API
 - [ ] Add private user address spaces, SMEP/SMAP-aware user-copy routines, and strict syscall validation
 - [ ] Audit every unsafe block and low-level CPU instruction; document its invariants

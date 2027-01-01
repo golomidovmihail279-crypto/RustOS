@@ -7,29 +7,37 @@ use x86_64::VirtAddr;
 
 pub const DOUBLE_FAULT_IST_INDEX: u16 = 0;
 const DOUBLE_FAULT_STACK_SIZE: usize = 16 * 1024;
+const PAGE_SIZE: u64 = 4096;
+const LOWER_CANONICAL_END: u64 = 0x0000_8000_0000_0000;
 
-#[repr(align(4096))]
-struct DoubleFaultStack([u8; DOUBLE_FAULT_STACK_SIZE]);
-
-// These objects are initialized once during single-core early boot and are
+// The TSS and GDT are initialized once during single-core early boot and are
 // never modified after their descriptors have been loaded into the CPU.
-static mut DOUBLE_FAULT_STACK: DoubleFaultStack =
-    DoubleFaultStack([0; DOUBLE_FAULT_STACK_SIZE]);
 static mut TSS: TaskStateSegment = TaskStateSegment::new();
 static mut GDT: GlobalDescriptorTable = GlobalDescriptorTable::new();
 
-/// Installs a kernel GDT and a TSS with a dedicated double-fault IST stack.
+/// Errors found while installing the kernel GDT and double-fault IST.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GdtError {
+    StackTopUnaligned,
+    StackTopOutsideLowerCanonicalRange,
+}
+
+/// Installs a kernel GDT and a TSS using a kernel VM stack with unmapped guards.
 ///
-/// The stack is static kernel-owned memory. Its address remains stable for the
-/// lifetime of the kernel; the TSS and GDT are likewise never moved or changed
-/// after the CPU has loaded their descriptors.
-pub fn init() {
+/// The caller must allocate and clear the writable/NX pages and verify both
+/// guard pages are absent from the active page tables before passing the top.
+pub fn init(stack_top: u64) -> Result<(), GdtError> {
+    if stack_top == 0 || stack_top % PAGE_SIZE != 0 {
+        return Err(GdtError::StackTopUnaligned);
+    }
+    if stack_top >= LOWER_CANONICAL_END {
+        return Err(GdtError::StackTopOutsideLowerCanonicalRange);
+    }
+
     x86_64::instructions::interrupts::disable();
 
     unsafe {
-        let stack_start = ptr::addr_of_mut!(DOUBLE_FAULT_STACK.0).cast::<u8>();
-        let stack_top = stack_start.add(DOUBLE_FAULT_STACK_SIZE);
-        let stack_top = VirtAddr::new(stack_top as u64);
+        let stack_top = VirtAddr::new(stack_top);
 
         let tss_ptr = ptr::addr_of_mut!(TSS);
         // TaskStateSegment uses repr(C, packed(4)); write the 64-bit IST
@@ -59,9 +67,12 @@ pub fn init() {
         SS::set_reg(data_selector);
         load_tss(tss_selector);
     }
+
+    Ok(())
 }
 
-/// Returns the static stack size used by the double-fault IST.
+/// Returns the required double-fault IST stack size. The kernel VM allocator
+/// must provide this many writable/NX bytes between two unmapped guard pages.
 pub const fn double_fault_stack_size() -> usize {
     DOUBLE_FAULT_STACK_SIZE
 }
