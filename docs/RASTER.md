@@ -1,6 +1,6 @@
 # Raster — Windows application compatibility
 
-**Status: early development.** Raster can inspect PE32/PE32+ files and map a bounded PE32+ image buffer. The `raster-nt` core provides NTSTATUS values, a fixed-capacity 64-bit generation-checked handle table, process lifecycle metadata, and bounded user virtual-memory region descriptors with W^X and guard-page validation. None of these components currently creates a kernel process, installs process page tables, resolves imported Windows APIs, or executes machine code.
+**Status: early development.** Raster can inspect PE32/PE32+ files, map a bounded PE32+ image buffer, and resolve exports from registered x86_64 modules by name or ordinal, including bounded DLL-forwarder chains. The `raster-nt` core provides NTSTATUS values, generation-checked handles, process/thread lifecycle metadata, W^X-checked address-space regions, and a bounded thread registry with executable-entry, stack, and TEB validation. These are foundations only: Raster still does not create kernel processes, save/restore CPU contexts, install per-process page tables, bind resolved symbols into an importing image's IAT, or execute machine code.
 
 Raster is RustOS's Rust-native Windows compatibility runtime for running supported Windows user-mode applications and games directly on RustOS. Its goal is similar to Proton Experimental, but the implementation is independent and written in Rust.
 
@@ -23,8 +23,8 @@ Raster is a compatibility layer, not a copy of Windows and not a virtual machine
 
 | Component | Responsibility |
 | --- | --- |
-| raster-loader | Validate PE files, map executable sections, resolve imports, apply relocations, and start supported processes. |
-| raster-nt | Provide the required user-mode process, thread, memory, handle, timing, and synchronization behaviour. |
+| raster-loader | Validate and map PE images, apply relocations, build module export catalogs, and resolve named/ordinal exports and forwarded exports. Import-address-table binding and process startup are later steps. |
+| raster-nt | Provide NT process/thread objects, generation-checked handles, virtual-memory policy, and later timing, synchronization, and object services. |
 | raster-win32 | Implement selected Windows APIs, initially a small ntdll/kernel32 subset, then selected user32, gdi32, and other APIs. |
 | raster-files | Map Windows paths and file operations onto the RustOS filesystem with permission checks. |
 | raster-gui | Translate supported window, drawing, keyboard, and mouse operations into RustOS desktop services. |
@@ -32,7 +32,7 @@ Raster is a compatibility layer, not a copy of Windows and not a virtual machine
 | raster-net | Provide a documented subset of Winsock on top of the RustOS network stack. |
 | raster-graphics | Start with software-rendered GDI-style drawing; later investigate DirectDraw and selected older Direct3D interfaces. |
 
-`raster-pe` is a safe no_std PE inspection library for PE32 and PE32+ metadata, imports, exports, forwarded exports, and base relocations. `raster-loader` maps a bounded PE32+ image into a Rust byte buffer, copies headers and sections, zero-fills virtual tails, checks the entry point, and applies DIR64 relocations; it does not execute the image. `raster-nt` is a no_std policy foundation: it models NTSTATUS values, generation-checked object handles with access masks, process state transitions, and bounded page-aligned user address-space regions. The address-space model rejects overlapping ranges, out-of-range addresses, writable-executable mappings, and accessible guard regions. These descriptors are not yet connected to kernel page tables, RustOS task scheduling, physical frames, or syscall entry points. Raster still has no implemented Windows API dispatcher or runnable Windows process.
+`raster-pe` is a safe no_std PE inspection library for PE32 and PE32+ metadata, imports, exports, forwarded exports, and base relocations. `raster-loader` maps a bounded PE32+ image into a Rust byte buffer, copies headers and sections, zero-fills virtual tails, checks the entry point, and applies DIR64 relocations. Its `ModuleCatalog` records bounded x86_64 export metadata and resolves exact names or ordinals, following forwarded exports across registered modules with a recursion cap. The result is a candidate virtual address based on the registered image base; the catalog does not map modules or patch an importing image's IAT. `raster-nt` is a no_std policy foundation: it models NTSTATUS values, generation-checked object handles with access masks, process state transitions, bounded page-aligned user address-space regions, and a fixed-capacity thread registry. Thread creation checks that the process is active, the start address is executable, the user stack is writable/non-executable, and the TEB address belongs to a writable thread-environment region. Threads support validated ready/running/blocked/suspended/terminated transitions, process-wide termination, and reaping; thread IDs are monotonic and are not reused. These are metadata/policy checks only: no CPU context is saved or restored, no kernel stack is attached, and the registry is not wired to RustOS's scheduler or page tables. Raster still has no Windows API dispatcher or runnable Windows process.
 
 ## Development stages
 
@@ -51,6 +51,8 @@ Raster is a compatibility layer, not a copy of Windows and not a virtual machine
 - [x] Parse base-relocation blocks and validate relocation targets for PE32/PE32+.
 - [ ] Add fuzz-style parser tests.
 - [ ] Add a host-side inspection tool before executable loading exists.
+- [x] Add a bounded x86_64 module export catalog with name/ordinal lookup and forwarded-export resolution.
+- [ ] Bind resolved module exports into importing images' IATs and handle API-set module aliases.
 
 ### R2 — First executable process
 - [ ] Finish RustOS user-mode process isolation and virtual memory.
@@ -58,8 +60,10 @@ Raster is a compatibility layer, not a copy of Windows and not a virtual machine
 - [x] Validate executable entry-point and section layout; apply DIR64 relocations.
 - [x] Add an initial NTSTATUS, process lifecycle, and generation-checked handle policy core.
 - [x] Add bounded user address-space region validation with page alignment, overlap checks, W^X rejection, and no-access guard reservations.
-- [ ] Connect image mapping and Raster process metadata to isolated x86_64 kernel processes, page tables, physical frames, and syscall boundaries.
-- [ ] Resolve imports to implemented Rust-native Windows API functions.
+- [x] Add fixed-capacity NT thread descriptors with validated executable entry points, writable stacks, TEB regions, lifecycle transitions, process-wide termination, and monotonic thread IDs.
+- [ ] Attach architecture-specific saved CPU contexts and kernel stacks; connect Raster threads to the RustOS scheduler and isolated process page tables.
+- [ ] Connect image mapping and Raster process metadata to isolated x86_64 kernel processes, physical frames, and syscall boundaries.
+- [ ] Bind imported symbols into the mapped image's IAT and connect them to implemented Rust-native Windows API functions.
 - [ ] Add a minimal process entry point and clean exit path.
 - [ ] Run a small test program that does not require a graphical interface.
 
@@ -110,4 +114,4 @@ Raster implementation begins after RustOS has:
 - an audio service before audio compatibility is claimed;
 - a documented application and system-call interface.
 
-Until those foundations exist, Raster remains a design and test-planning milestone.
+Until those foundations exist, Raster's process and thread models remain policy descriptors rather than executable Windows processes.
