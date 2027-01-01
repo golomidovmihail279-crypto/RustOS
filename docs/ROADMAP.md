@@ -14,7 +14,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Read usable memory map from boot information
 - [x] Draw a simple RustOS splash on a supported framebuffer
 - [x] Export target/rustos-bios.img
-- [x] Add read-only PCI device enumeration
+- [x] Add read-only PCI device enumeration with class/ProgIF, firmware-assigned BAR addresses, and interrupt metadata
 - [x] Add QEMU boot smoke test
 - [x] Add GitHub Actions build and QEMU test workflow
 - [ ] Verify first successful CI run on the latest commit
