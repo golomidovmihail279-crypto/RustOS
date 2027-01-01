@@ -2,7 +2,7 @@
 
 **Status: early development.** Raster can inspect PE32/PE32+ files and map a bounded PE32+ image buffer. The `raster-nt` core provides NTSTATUS values, a fixed-capacity 64-bit generation-checked handle table, process lifecycle metadata, and bounded user virtual-memory region descriptors with W^X and guard-page validation. None of these components currently creates a kernel process, installs process page tables, resolves imported Windows APIs, or executes machine code.
 
-Raster is the planned RustOS compatibility runtime for running selected Windows user-mode applications and games directly on RustOS.
+Raster is RustOS's Rust-native Windows compatibility runtime for running supported Windows user-mode applications and games directly on RustOS. Its goal is similar to Proton Experimental, but the implementation is independent and written in Rust.
 
 The goal is similar to the user-facing purpose of Steam Proton: make selected Windows programs usable on a non-Windows operating system. The implementation is different: Raster will be written for RustOS in Rust. It will not be a Proton or Wine port and will not depend on a Linux kernel.
 
