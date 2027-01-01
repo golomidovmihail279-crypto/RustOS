@@ -1,5 +1,6 @@
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
+use rustos_exception_core::PageFaultFlags;
 use x86_64::instructions::port::Port;
 use x86_64::structures::idt::{
     InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode,
@@ -106,23 +107,23 @@ extern "x86-interrupt" fn page_fault_handler(
     error_code: PageFaultErrorCode,
 ) {
     let fault_address = read_cr2();
-    let bits = error_code.bits();
+    let flags = PageFaultFlags::decode(error_code.bits());
 
     if let Some(mut output) = crate::serial() {
         let _ = writeln!(
             output,
             "RUSTOS PAGE FAULT: CR2={:#018x}, error={:#010x}, present={}, write={}, user={}, reserved={}, instruction_fetch={}, protection_key={}, shadow_stack={}, sgx={}, rmp={}",
             fault_address,
-            bits,
-            bits & (1 << 0) != 0,
-            bits & (1 << 1) != 0,
-            bits & (1 << 2) != 0,
-            bits & (1 << 3) != 0,
-            bits & (1 << 4) != 0,
-            bits & (1 << 5) != 0,
-            bits & (1 << 6) != 0,
-            bits & (1 << 15) != 0,
-            bits & (1 << 31) != 0
+            error_code.bits(),
+            flags.protection_violation,
+            flags.caused_by_write,
+            flags.user_mode,
+            flags.malformed_page_table,
+            flags.instruction_fetch,
+            flags.protection_key,
+            flags.shadow_stack,
+            flags.sgx,
+            flags.rmp
         );
         let _ = writeln!(output, "Faulting interrupt frame: {:#?}", frame);
     }
