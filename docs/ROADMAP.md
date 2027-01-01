@@ -137,6 +137,8 @@ Raster is an early-development Rust-native Windows compatibility runtime with in
 - [x] Export tables and base relocation parsing
 - [ ] Broader malformed-file and fuzz testing
 - [x] Rust PE32+ image mapping core with section validation and DIR64 relocation
+- [x] Bounded x86_64 export catalog with name/ordinal lookup and forwarded-export resolution across registered modules
+- [ ] Patch importing images' IATs with resolved module/function addresses and support API-set aliases
 - [x] Initial NTSTATUS representation and process lifecycle state validation
 - [x] Fixed-capacity NT object handle table with access checks and generation-based stale-handle rejection
 - [x] Bounded user address-space region policy with page alignment, overlap checks, W^X rejection, and no-access guard regions
