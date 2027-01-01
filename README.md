@@ -11,6 +11,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - Freestanding x86_64 kernel using no_std and no_main. Early boot requires NX and CR0.WP and enables SMEP/SMAP when supported by the CPU.
 - Legacy BIOS disk image generated with the Rust bootloader project.
 - Kernel entry point using bootloader_api.
+- Allocation-free CPUID inventory at boot, reporting CPU brand, family/model, address width, and optional instruction/security features; the kernel requires only the x86_64 + SSE2 + NX baseline and does not require AVX/AVX2.
 - COM1 serial diagnostics, usable-memory-map reporting, a tested Rust 4-KiB physical frame allocator, a coalescing free-list heap with an external-region registration API, an initial page-table mapper, and a boot-time 256-KiB virtual heap extension backed by 64 physical frames. QEMU verifies that simultaneous allocations use both heap regions and can be freed and reused. The kernel also includes a fixed-capacity Rust task scheduling policy core and a read-only FAT32 core behind a block-device interface.
 - Simple startup splash drawn through the bootloader framebuffer.
 - Read-only PCI device enumeration.
