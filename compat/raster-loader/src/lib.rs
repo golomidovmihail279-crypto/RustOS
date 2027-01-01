@@ -758,7 +758,7 @@ mod tests {
             Err(ExportResolveError::DuplicateModule)
         );
         assert_eq!(
-            catalog.register_module(b"overlap.dll", &image, 0x0000_0001_8000_1000),
+            catalog.register_module(b"overlap.dll", &image, 0x0000_0001_8000_0000),
             Err(ExportResolveError::ModuleOverlap)
         );
         assert_eq!(
