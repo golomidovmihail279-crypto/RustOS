@@ -8,7 +8,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 
 ## Implemented
 
-- Freestanding x86_64 kernel using no_std and no_main.
+- Freestanding x86_64 kernel using no_std and no_main. Early boot requires NX and CR0.WP and enables SMEP/SMAP when supported by the CPU.
 - Legacy BIOS disk image generated with the Rust bootloader project.
 - Kernel entry point using bootloader_api.
 - COM1 serial diagnostics, usable-memory-map reporting, a tested Rust 4-KiB physical frame allocator, a coalescing free-list heap with an external-region registration API, an initial page-table mapper, and a boot-time 256-KiB virtual heap extension backed by 64 physical frames. QEMU verifies that simultaneous allocations use both heap regions and can be freed and reused. The kernel also includes a fixed-capacity Rust task scheduling policy core and a read-only FAT32 core behind a block-device interface.
@@ -21,6 +21,10 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - A fixed-capacity no_std virtual address-space manager connected to the kernel page-table layer. QEMU checks a real two-page supervisor mapping with writable/NX permissions, unmapped guard pages, volatile read/write verification, and physical-frame ownership. Private process address spaces and user mappings are not implemented.
 - Initial no_std Rust document model, UTF-8 text editing, and approximate Writer page pagination.
 - GitHub Actions build, unit-test, and QEMU boot-test workflow.
+
+## Security status
+
+The kernel now enables NX and supervisor write-protect at early boot, and turns on SMEP/SMAP when the CPU supports them. These are foundational CPU protections, not complete system hardening. RustOS still lacks private user processes, a secure boot chain, signed updates, disk encryption, privilege-separated drivers, and a complete security audit. See [SECURITY.md](SECURITY.md) for the threat model and security roadmap.
 
 ## Build and run
 

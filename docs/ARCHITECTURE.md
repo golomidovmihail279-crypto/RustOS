@@ -10,6 +10,12 @@ Every first-party RustOS component is implemented in Rust: the kernel, drivers, 
 
 Build tools and firmware remain external requirements: Rust compiler/linker tooling, QEMU for tests, laptop firmware, and device firmware are not part of RustOS application code. Hardware protocols, drivers, parsers, and application logic that we implement will be Rust.
 
+## Security model
+
+RustOS follows defense in depth and a default-deny policy. The kernel requires NX and supervisor write-protect (CR0.WP) before continuing. SMEP and SMAP are enabled when the CPU advertises support; their availability is reported rather than assumed. Writable kernel data mappings are non-executable. User mappings are not permitted until private address spaces and audited user-copy helpers exist.
+
+Security is a release gate, not a claim that the prototype is already hardened. The complete policy and threat boundaries are tracked in [SECURITY.md](SECURITY.md). Legacy BIOS and unverified firmware do not provide a hardware root of trust, and unsupported CPU protections cannot be emulated safely in software.
+
 ## Layers
 
 1. **Boot:** Legacy BIOS boot image using the Rust bootloader project.

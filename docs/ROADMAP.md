@@ -19,6 +19,21 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Add GitHub Actions build and QEMU test workflow
 - [ ] Verify first successful CI run on the latest commit
 
+## Security baseline
+
+- [x] Require NX support and enable EFER.NXE before kernel paging setup
+- [x] Enable supervisor write-protect (CR0.WP) before kernel allocations
+- [x] Enable SMEP and SMAP when the CPU advertises support
+- [ ] Add guarded kernel stacks, stack canaries, and dedicated double-fault stack
+- [ ] Enforce W^X across every kernel and user mapping through one page-permission API
+- [ ] Add private user address spaces, SMEP/SMAP-aware user-copy routines, and strict syscall validation
+- [ ] Audit every unsafe block and low-level CPU instruction; document its invariants
+- [ ] Add fuzzing for parsers, filesystem metadata, image loader, and system-call input
+- [ ] Add signed boot/update manifests and rollback protection where the boot platform permits
+- [ ] Add least-privilege driver/service boundaries, default-deny device access, and capability-based handles
+- [ ] Add disk encryption and secure key handling before storing user data
+- [ ] Add a security regression suite to CI and publish limitations for each supported CPU
+
 ## Milestone 1 — Basic hardware
 
 - [ ] Validate framebuffer output in QEMU and on X51RL

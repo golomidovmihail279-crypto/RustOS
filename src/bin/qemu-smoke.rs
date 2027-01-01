@@ -11,6 +11,7 @@ const HEAP_MARKER: &str = "RUSTOS_HEAP_READY";
 const HEAP_GROWTH_MARKER: &str = "RUSTOS_HEAP_GROWTH_READY";
 const PAGING_MARKER: &str = "RUSTOS_PAGING_READY";
 const KERNEL_VM_MARKER: &str = "RUSTOS_KERNEL_VM_READY";
+const SECURITY_MARKER: &str = "RUSTOS_SECURITY_READY";
 const TIMER_MARKER: &str = "RUSTOS_TIMER_READY";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -66,6 +67,7 @@ fn main() -> ExitCode {
     let mut heap_growth_ready = false;
     let mut paging_ready = false;
     let mut kernel_vm_ready = false;
+    let mut security_ready = false;
     let mut timer_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
@@ -94,6 +96,9 @@ fn main() -> ExitCode {
                 }
                 if line.contains(KERNEL_VM_MARKER) {
                     kernel_vm_ready = true;
+                }
+                if line.contains(SECURITY_MARKER) {
+                    security_ready = line.contains("NX=true") && line.contains("WP=true");
                 }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
@@ -128,13 +133,14 @@ fn main() -> ExitCode {
         && heap_growth_ready
         && paging_ready
         && kernel_vm_ready
+        && security_ready
         && timer_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, and PIT interrupt test: PASSED");
+        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU memory protections, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, timer IRQ: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security: {}, timer IRQ: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -143,6 +149,7 @@ fn main() -> ExitCode {
             frame_map_ready,
             paging_ready,
             kernel_vm_ready,
+            security_ready,
             timer_ready
         );
         ExitCode::FAILURE

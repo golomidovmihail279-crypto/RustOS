@@ -11,6 +11,7 @@ mod keyboard;
 mod memory;
 mod pci;
 mod paging;
+mod security;
 mod vm;
 
 use bootloader_api::info::MemoryRegionKind;
@@ -38,6 +39,10 @@ fn serial() -> Option<Uart16550Tty<PioBackend>> {
 }
 
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
+    // Establish CPU memory protections before creating kernel mappings or heap objects.
+    let security_features = security::initialize()
+        .unwrap_or_else(|error| panic!("Required CPU memory protection unavailable: {:?}", error));
+
     let usable_memory_bytes = boot_info
         .memory_regions
         .iter()
@@ -202,6 +207,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         let _ = writeln!(output, "             RustOS");
         let _ = writeln!(output, "================================");
         let _ = writeln!(output, "Kernel entered successfully.");
+        let _ = writeln!(
+            output,
+            "CPU protections: NX={}, WP={}, SMEP={}, SMAP={}",
+            security_features.nx,
+            security_features.supervisor_write_protect,
+            security_features.smep,
+            security_features.smap
+        );
+        let _ = writeln!(output, "RUSTOS_SECURITY_READY");
         let _ = writeln!(output, "Architecture: x86_64");
         let _ = writeln!(output, "Boot path: Legacy BIOS");
         let _ = writeln!(

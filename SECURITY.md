@@ -1,0 +1,59 @@
+# RustOS security policy
+
+**Status:** active design and early implementation. RustOS is an experimental kernel prototype, not a hardened operating system and not safe for sensitive data.
+
+## Security goals
+
+RustOS will use defense in depth, least privilege, explicit capabilities, memory isolation, secure update verification, and a small default attack surface. A failure in a browser, document parser, driver, or application must not automatically grant unrestricted kernel access.
+
+No security control is considered complete until it has an implementation, negative tests, and a documented failure mode.
+
+## Current protections
+
+- The kernel requires CPU support for NX and enables EFER.NXE before setting up kernel mappings.
+- The kernel enables CR0.WP so supervisor-mode writes respect read-only page-table permissions.
+- SMEP and SMAP are enabled when reported by CPUID. They are optional because the first hardware target is an older x86_64 laptop.
+- The VM policy rejects writable+executable regions. Kernel data mappings use NX; guard pages remain unmapped.
+- The QEMU smoke test requires the NX and write-protect indicators to be present in the serial boot log.
+
+These protections reduce memory-corruption impact. They do not prove the absence of bugs, and they do not isolate applications because user-mode processes do not exist yet.
+
+## Planned security controls
+
+### Boot and updates
+- Verify a signed boot manifest and kernel image before execution where the boot path provides a trustworthy verification stage.
+- Sign update packages, validate version metadata, and prevent downgrade/rollback.
+- Keep recovery images and update transactions atomic.
+- Treat legacy BIOS without a hardware root of trust as a reduced-security boot mode; software signature checks cannot protect against a malicious firmware already controlling the boot process.
+
+### Kernel and memory
+- Maintain W^X for every mapping, keep kernel pages supervisor-only, and avoid writable aliases to executable pages.
+- Add isolated address spaces, user/supervisor permissions, guarded kernel and user stacks, stack canaries, and a dedicated double-fault stack.
+- Use SMEP/SMAP when available. Any future user-memory access must use narrow, audited STAC/CLAC or equivalent helpers, with bounds and overflow checks.
+- Validate every system-call number, pointer, length, handle, and state transition. Never trust user pointers or copy unbounded data into kernel memory.
+- Keep the number of unsafe blocks small; document safety invariants and review each new unsafe block.
+
+### Processes, drivers, and services
+- Run applications in user mode with no ambient device or filesystem authority.
+- Use capability handles and default-deny access to files, devices, and IPC endpoints.
+- Keep drivers small; validate all hardware-controlled lengths and descriptors. Isolate drivers where hardware and kernel architecture permit.
+- Do not expose raw physical memory, kernel symbols, or unrestricted port I/O to applications.
+
+### Storage, files, and network
+- Start with read-only mounts and no autorun. Add writes only after journaling or crash-safe transaction support.
+- Enforce path normalization, ownership, permissions, quotas, and symlink-safe traversal.
+- Use maintained, reviewed cryptographic implementations. Never invent cryptographic algorithms or protocols.
+- Encrypt user data at rest after secure key storage and recovery design exist.
+- For network services, default to closed ports, authenticated protocols, bounded parsing, and explicit firewall policy.
+
+### Build and supply chain
+- Pin toolchains and dependencies, review dependency changes, and generate an SBOM.
+- Run formatting, Clippy, unit tests, fuzz tests, and security-specific regression tests in CI.
+- Scan dependencies and repository changes; do not treat automated scanners as proof of safety.
+- Reproducible builds and signed releases are planned release requirements.
+
+## Threat boundaries
+
+The initial Legacy BIOS target cannot offer verified firmware, Secure Boot, TPM-backed measured boot, or reliable rollback resistance unless the actual hardware provides additional support. CPU features vary; SMEP/SMAP may be absent. Physical attackers can remove storage or replace firmware. Rust reduces some classes of memory errors, but unsafe code, hardware drivers, logic flaws, and supply-chain compromise remain risks.
+
+RustOS must not claim to be “maximally secure” until private processes, system-call boundaries, secure boot/update verification, storage permissions, and a full review/test program exist.
