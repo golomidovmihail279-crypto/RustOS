@@ -42,6 +42,11 @@ pub enum PagingError {
     AddressSpaceRootMappingFailed,
     UserProbeAlreadyMapped,
     UserProbeMappingFailed,
+    UserPageAddressUnaligned,
+    UserPageAlreadyMapped,
+    UserPageContentsTooLarge,
+    UserPageMappingFailed,
+    UserPagePhysicalAddressOverflow,
     UserProbeUnmappingFailed,
     AddressSpaceKernelMappingMissing,
     InvalidUserAddressRange,
@@ -278,6 +283,10 @@ pub struct ProcessAddressSpace {
 }
 
 pub const USER_PROBE_VIRTUAL_ADDRESS: u64 = 0x0000_2000_0000_0000;
+pub const RING3_PROBE_CODE_ADDRESS: u64 = USER_PROBE_VIRTUAL_ADDRESS;
+pub const RING3_PROBE_GUARD_ADDRESS: u64 = USER_PROBE_VIRTUAL_ADDRESS + PAGE_SIZE;
+pub const RING3_PROBE_STACK_ADDRESS: u64 = USER_PROBE_VIRTUAL_ADDRESS + PAGE_SIZE * 2;
+pub const RING3_PROBE_STACK_TOP: u64 = USER_PROBE_VIRTUAL_ADDRESS + PAGE_SIZE * 3;
 const KERNEL_VM_SHARED_VIRTUAL_ADDRESS: u64 = 0x0000_5000_0000_0000;
 
 /// Keeps the previous CR3 active-state and interrupt state for restoration.
@@ -488,6 +497,142 @@ impl ProcessAddressSpace {
     /// Confirms that this root is distinct from the currently active root.
     pub fn is_separate_from_active_root(&self) -> bool {
         Cr3::read().0 != self.root_frame
+    }
+
+    /// Maps a user-readable, executable, non-writable page and fills it with code.
+    ///
+    /// Bytes are copied through the kernel's physical-memory window before the
+    /// user mapping is installed. The page is never simultaneously writable
+    /// and executable, preserving W^X.
+    pub fn map_user_executable_page(
+        &self,
+        physical_memory_offset: u64,
+        frame_allocator: &mut RustOsFrameAllocator<'_>,
+        virtual_address: u64,
+        code: &[u8],
+    ) -> Result<(), PagingError> {
+        self.map_user_page(
+            physical_memory_offset,
+            frame_allocator,
+            virtual_address,
+            false,
+            true,
+            code,
+        )
+    }
+
+    /// Maps a zeroed user-readable/writable, non-executable page for a stack.
+    pub fn map_user_stack_page(
+        &self,
+        physical_memory_offset: u64,
+        frame_allocator: &mut RustOsFrameAllocator<'_>,
+        virtual_address: u64,
+    ) -> Result<(), PagingError> {
+        self.map_user_page(
+            physical_memory_offset,
+            frame_allocator,
+            virtual_address,
+            true,
+            false,
+            &[],
+        )
+    }
+
+    fn map_user_page(
+        &self,
+        physical_memory_offset: u64,
+        frame_allocator: &mut RustOsFrameAllocator<'_>,
+        virtual_address: u64,
+        writable: bool,
+        executable: bool,
+        contents: &[u8],
+    ) -> Result<(), PagingError> {
+        if virtual_address % PAGE_SIZE != 0 {
+            return Err(PagingError::UserPageAddressUnaligned);
+        }
+        if writable && executable {
+            return Err(PagingError::InvalidPagePermissions);
+        }
+        if contents.len() > PAGE_SIZE as usize {
+            return Err(PagingError::UserPageContentsTooLarge);
+        }
+        self.validate_user_buffer(virtual_address, PAGE_SIZE)
+            .map_err(|_| PagingError::InvalidUserAddressRange)?;
+
+        let mut mapper = self.mapper(physical_memory_offset);
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(virtual_address));
+        if mapper.translate_addr(page.start_address()).is_some() {
+            return Err(PagingError::UserPageAlreadyMapped);
+        }
+
+        let frame = frame_allocator
+            .allocate()
+            .ok_or(PagingError::PhysicalFrameUnavailable)?;
+        let target_frame =
+            match PhysFrame::<Size4KiB>::from_start_address(PhysAddr::new(frame.start_address())) {
+                Ok(target) => target,
+                Err(_) => {
+                    // SAFETY: this just-allocated frame was not mapped.
+                    unsafe { frame_allocator.deallocate(frame) }
+                        .map_err(|_| PagingError::FrameRecycleFailed)?;
+                    return Err(PagingError::InvalidPhysicalFrame);
+                }
+            };
+
+        let Some(physical_virtual_address) =
+            physical_memory_offset.checked_add(target_frame.start_address().as_u64())
+        else {
+            // SAFETY: the target frame is not mapped yet and is still uniquely owned.
+            unsafe { frame_allocator.deallocate(frame) }
+                .map_err(|_| PagingError::FrameRecycleFailed)?;
+            return Err(PagingError::UserPagePhysicalAddressOverflow);
+        };
+
+        // SAFETY: this frame is exclusively allocated and reachable through
+        // the bootloader's complete physical-memory window.
+        unsafe {
+            let destination = VirtAddr::new(physical_virtual_address).as_mut_ptr::<u8>();
+            core::ptr::write_bytes(destination, 0, PAGE_SIZE as usize);
+            if !contents.is_empty() {
+                core::ptr::copy_nonoverlapping(
+                    contents.as_ptr(),
+                    destination,
+                    contents.len(),
+                );
+            }
+        }
+
+        let mut flags = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+        if writable {
+            flags |= PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
+        } else if !executable {
+            flags |= PageTableFlags::NO_EXECUTE;
+        }
+
+        let mapping_result = {
+            let mut adapter = FrameAdapter {
+                inner: frame_allocator,
+            };
+
+            // SAFETY: the page was verified unmapped in this private address
+            // space and the target frame is uniquely allocated. The flags
+            // enforce either RX or RW+NX, never RWX.
+            unsafe { mapper.map_to(page, target_frame, flags, &mut adapter) }
+        };
+
+        match mapping_result {
+            Ok(flush) => {
+                // The next CR3 load flushes non-global translations for this root.
+                flush.flush();
+                Ok(())
+            }
+            Err(_) => {
+                // SAFETY: the mapping operation failed and did not install the data page.
+                unsafe { frame_allocator.deallocate(frame) }
+                    .map_err(|_| PagingError::FrameRecycleFailed)?;
+                Err(PagingError::UserPageMappingFailed)
+            }
+        }
     }
 
     /// Maps one user-accessible, writable, NX test page in the private lower half.
