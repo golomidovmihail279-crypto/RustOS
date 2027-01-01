@@ -35,7 +35,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Add a no_std user-buffer range validator with process bounds, null/zero-length rejection, overflow checks, and kernel-range exclusion
 - [x] Add page-by-page effective page-table permission checks, including upper-level restrictions and huge-page mappings
 - [x] Add interrupt-serialized, SMAP-aware copy_from_user/copy_to_user helpers with QEMU positive and negative probes (single-CPU only)
-- [x] Define a versioned private Raster syscall ABI with typed IDs, a C-layout register snapshot, NTSTATUS/value return, CPL3 frame validation, and an allocation-free dispatcher core with unit tests
+- [x] Define a versioned private Raster syscall ABI with typed IDs, fixed 88-byte/16-byte C-layout frame/return records, explicit reserved fields, CPL3/IOPL validation, and an allocation-free dispatcher core with unit tests
 - [ ] Add a register-preserving kernel entry stub that captures GPRs, builds the Raster syscall frame, invokes the dispatcher, and restores return registers
 - [ ] Connect syscall service callbacks to real process/thread/object tables, capabilities, and user-memory copy helpers
 - [ ] Generalize the one-off ring-3 probe into reusable process/thread entry contexts and per-thread kernel-stack/RSP0 switching
