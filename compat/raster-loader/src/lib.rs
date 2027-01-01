@@ -770,7 +770,7 @@ mod tests {
         put_u32(&mut file, 0x300, 0x1140);
         put_u32(&mut file, 0x30C, 0x1130);
         put_u32(&mut file, 0x310, 0x1150);
-        file[0x330..0x33D].copy_from_slice(b"KERNELBASE.dll\\0");
+        file[0x330..0x33F].copy_from_slice(b"KERNELBASE.dll\0");
         put_u64(&mut file, 0x340, thunk_value);
         put_u64(&mut file, 0x348, 0);
         if let Some(name) = imported_name {
