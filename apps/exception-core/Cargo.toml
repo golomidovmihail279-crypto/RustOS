@@ -1,0 +1,9 @@
+[package]
+name = "rustos-exception-core"
+version = "0.1.0"
+edition = "2024"
+description = "no_std CPU exception error-code decoding for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
