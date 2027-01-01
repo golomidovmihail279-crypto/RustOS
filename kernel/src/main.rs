@@ -579,14 +579,6 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // Validate the final user-mode test image before attempting the privilege
     // transition: one RX code page, one RW/NX stack page, and one unmapped guard.
-    let ring3_code_valid = isolated_address_space
-        .validate_user_buffer_access(
-            physical_offset,
-            paging::RING3_PROBE_CODE_ADDRESS,
-            1,
-            UserAccess::Execute,
-        )
-        .is_err();
     // Map the executable byte and the stack into the private process root.
     if let Some(allocator) = physical_allocator.as_mut() {
         isolated_address_space
@@ -608,7 +600,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         panic!("Physical frame allocator unavailable for Ring-3 probe mappings");
     }
 
-    ring3_code_valid = isolated_address_space
+    let ring3_code_valid = isolated_address_space
         .validate_user_buffer_access(
             physical_offset,
             paging::RING3_PROBE_CODE_ADDRESS,
