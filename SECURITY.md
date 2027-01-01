@@ -32,10 +32,10 @@ These protections reduce memory-corruption impact. They do not prove the absence
 
 ### Kernel and memory
 - Maintain W^X for every mapping, keep kernel pages supervisor-only, and avoid writable aliases to executable pages.
-- Add isolated address spaces, user/supervisor permissions, guarded kernel and user stacks, and stack canaries.
-- Use SMEP/SMAP when available. Any future user-memory access must use narrow, audited STAC/CLAC or equivalent helpers, with bounds and overflow checks.
+- Complete per-process address-space ownership and destruction, user/supervisor permissions, guarded user stacks, and live stack-canary checks.
+- Use SMEP/SMAP when available. All user-memory access must remain behind the bounds, effective-page-permission, and serialized SMAP-aware copy helpers; audit them again before exposing syscalls.
 - Validate every system-call number, pointer, length, handle, and state transition. Never trust user pointers or copy unbounded data into kernel memory.
-- The user-range validator is only the first check. Before copying, the kernel must also verify page mappings, access permissions, lifetime/pinning, and handle ownership.
+- The bounds-only user-range validator is not sufficient authorization. Current copy helpers additionally check every mapped page and effective access permissions, but rely on single-CPU interrupt serialization. Before SMP or user processes are enabled, add page lifetime/pinning, address-space locks, TLB shootdowns, and capability ownership checks.
 - Keep the number of unsafe blocks small; document safety invariants and review each new unsafe block.
 
 ### Processes, drivers, and services
