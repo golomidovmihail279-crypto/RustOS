@@ -822,6 +822,22 @@ impl<const N: usize> ThreadTable<N> {
             return Err(NtStatus::INVALID_PAGE_PROTECTION);
         }
 
+        // Every user stack gets a dedicated no-access guard page below it.
+        let guard_base = stack
+            .base
+            .checked_sub(PAGE_SIZE)
+            .ok_or(NtStatus::INVALID_PARAMETER)?;
+        let guard = address_space
+            .region_at(guard_base)
+            .ok_or(NtStatus::INVALID_PAGE_PROTECTION)?;
+        if guard.kind != MemoryRegionKind::Guard
+            || guard.base != guard_base
+            || guard.end() != Some(stack.base)
+            || guard.protection != MemoryProtection::NO_ACCESS
+        {
+            return Err(NtStatus::INVALID_PAGE_PROTECTION);
+        }
+
         let teb = address_space
             .region_at(teb_address)
             .ok_or(NtStatus::INVALID_PARAMETER)?;
@@ -942,7 +958,7 @@ impl<const N: usize> Default for ThreadTable<N> {
 mod tests {
     use super::*;
 
-    fn thread_test_space() -> AddressSpace<5> {
+    fn thread_test_space() -> AddressSpace<7> {
         let mut address_space = AddressSpace::new();
         address_space
             .map(MemoryRegion {
@@ -954,10 +970,26 @@ mod tests {
             .unwrap();
         address_space
             .map(MemoryRegion {
+                base: 0x7FF000,
+                size: PAGE_SIZE,
+                protection: MemoryProtection::NO_ACCESS,
+                kind: MemoryRegionKind::Guard,
+            })
+            .unwrap();
+        address_space
+            .map(MemoryRegion {
                 base: 0x800000,
                 size: 0x4000,
                 protection: MemoryProtection::READ_WRITE,
                 kind: MemoryRegionKind::Stack,
+            })
+            .unwrap();
+        address_space
+            .map(MemoryRegion {
+                base: 0x804000,
+                size: PAGE_SIZE,
+                protection: MemoryProtection::NO_ACCESS,
+                kind: MemoryRegionKind::Guard,
             })
             .unwrap();
         address_space
@@ -1082,6 +1114,26 @@ mod tests {
                 &address_space,
             ),
             Err(NtStatus::CONFLICTING_ADDRESSES)
+        );
+    }
+
+    #[test]
+    fn thread_spawn_requires_a_guard_page_below_each_user_stack() {
+        let mut address_space = thread_test_space();
+        address_space.unmap(0x7FF000).unwrap();
+        let process = ready_test_process(9);
+        let mut threads = ThreadTable::<1>::new();
+
+        assert_eq!(
+            threads.spawn(
+                &process,
+                0x401000,
+                0,
+                0x800000,
+                0x900000,
+                &address_space,
+            ),
+            Err(NtStatus::INVALID_PAGE_PROTECTION)
         );
     }
 
