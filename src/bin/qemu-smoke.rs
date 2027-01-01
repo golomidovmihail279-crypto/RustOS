@@ -16,6 +16,7 @@ const DOUBLE_FAULT_IST_MARKER: &str = "RUSTOS_DOUBLE_FAULT_IST_READY";
 const KERNEL_STACK_MARKER: &str = "RUSTOS_KERNEL_STACK_READY";
 const ADDRESS_SPACE_MARKER: &str = "RUSTOS_ADDRESS_SPACE_READY";
 const USER_RANGE_MARKER: &str = "RUSTOS_USER_RANGE_READY";
+const USER_PAGE_ACCESS_MARKER: &str = "RUSTOS_USER_PAGE_ACCESS_READY";
 const TIMER_MARKER: &str = "RUSTOS_TIMER_READY";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -81,6 +82,8 @@ fn main() -> ExitCode {
     let mut address_space_configuration_ready = false;
     let mut user_range_marker_seen = false;
     let mut user_range_configuration_ready = false;
+    let mut user_page_access_marker_seen = false;
+    let mut user_page_access_configuration_ready = false;
     let mut timer_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
@@ -155,6 +158,16 @@ fn main() -> ExitCode {
                             && line.contains("overflow rejected: true")
                             && line.contains("kernel address rejected: true");
                 }
+                if line.contains(USER_PAGE_ACCESS_MARKER) {
+                    user_page_access_marker_seen = true;
+                }
+                if line.contains("User page access:") {
+                    user_page_access_configuration_ready =
+                        line.contains("read: true")
+                            && line.contains("write: true")
+                            && line.contains("NX execute rejected: true")
+                            && line.contains("unmapped cross-page rejected: true");
+                }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
                     break;
@@ -198,13 +211,15 @@ fn main() -> ExitCode {
         && address_space_configuration_ready
         && user_range_marker_seen
         && user_range_configuration_ready
+        && user_page_access_marker_seen
+        && user_page_access_configuration_ready
         && timer_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, private user-page access, and PIT interrupt test: PASSED");
+        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, timer IRQ: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, timer IRQ: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -223,6 +238,8 @@ fn main() -> ExitCode {
             address_space_configuration_ready,
             user_range_marker_seen,
             user_range_configuration_ready,
+            user_page_access_marker_seen,
+            user_page_access_configuration_ready,
             timer_ready
         );
         ExitCode::FAILURE

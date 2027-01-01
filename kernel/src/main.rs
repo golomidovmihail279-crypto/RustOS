@@ -23,6 +23,7 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 use rustos_memory_core::{FrameAllocator, MemoryRegion as RustOsMemoryRegion};
 use rustos_vm_core::PagePermissions;
+use rustos_user_access_core::{UserAccess, UserAccessError};
 use uart_16550::backend::PioBackend;
 use uart_16550::{Config, Uart16550Tty};
 
@@ -367,12 +368,54 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         .validate_user_buffer(0x0000_5000_0000_0000, 8)
         .is_err();
 
+    let user_probe_read_valid = isolated_address_space
+        .validate_user_buffer_access(
+            physical_offset,
+            paging::USER_PROBE_VIRTUAL_ADDRESS,
+            8,
+            UserAccess::Read,
+        )
+        .is_ok();
+    let user_probe_write_valid = isolated_address_space
+        .validate_user_buffer_access(
+            physical_offset,
+            paging::USER_PROBE_VIRTUAL_ADDRESS,
+            8,
+            UserAccess::Write,
+        )
+        .is_ok();
+    let user_probe_execute_rejected = matches!(
+        isolated_address_space.validate_user_buffer_access(
+            physical_offset,
+            paging::USER_PROBE_VIRTUAL_ADDRESS,
+            8,
+            UserAccess::Execute,
+        ),
+        Err(UserAccessError::NotExecutable)
+    );
+    let user_unmapped_cross_page_rejected = matches!(
+        isolated_address_space.validate_user_buffer_access(
+            physical_offset,
+            paging::USER_PROBE_VIRTUAL_ADDRESS + 4096 - 4,
+            8,
+            UserAccess::Read,
+        ),
+        Err(UserAccessError::UnmappedPage)
+    );
+
     if !user_probe_buffer_valid
         || !user_null_pointer_rejected
         || !user_overflow_rejected
         || !user_kernel_address_rejected
     {
         panic!("User buffer validation probe failed");
+    }
+    if !user_probe_read_valid
+        || !user_probe_write_valid
+        || !user_probe_execute_rejected
+        || !user_unmapped_cross_page_rejected
+    {
+        panic!("User page access validation probe failed");
     }
 
     if let Some(allocator) = physical_allocator.as_mut() {
@@ -441,6 +484,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             user_kernel_address_rejected
         );
         let _ = writeln!(output, "RUSTOS_USER_RANGE_READY");
+        let _ = writeln!(
+            output,
+            "User page access: read: {}, write: {}, NX execute rejected: {}, unmapped cross-page rejected: {}",
+            user_probe_read_valid,
+            user_probe_write_valid,
+            user_probe_execute_rejected,
+            user_unmapped_cross_page_rejected
+        );
+        let _ = writeln!(output, "RUSTOS_USER_PAGE_ACCESS_READY");
         let _ = writeln!(output, "Architecture: x86_64");
         let _ = writeln!(output, "Boot path: Legacy BIOS");
         let _ = writeln!(
