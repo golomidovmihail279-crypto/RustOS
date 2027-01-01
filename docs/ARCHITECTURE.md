@@ -29,7 +29,7 @@ Security is a release gate, not a claim that the prototype is already hardened. 
 
 ## Security policy
 
-A standalone no_std capability core provides opaque generation-checked handles, per-resource rights, subset-only delegation, and revocation. It is not yet enforced by kernel object or system-call entry points; no user-mode process is allowed to access resources until that integration is complete. See [SECURITY.md](../SECURITY.md).
+A standalone no_std capability core provides opaque generation-checked handles bound to a principal, per-resource rights, subset-only cross-principal delegation, per-principal revocation, and resource-wide revocation. It is not yet enforced by kernel object or system-call entry points; no user-mode process is allowed to access resources until that integration is complete. See [SECURITY.md](../SECURITY.md).
 
 ## Resource policy
 

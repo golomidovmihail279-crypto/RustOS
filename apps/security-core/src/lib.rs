@@ -7,7 +7,21 @@
 
 const KNOWN_RIGHTS: u32 = (1 << 13) - 1;
 
-/// A kernel-assigned identity for a file, device, service, process, or IPC object.
+/// Kernel-assigned identity of a process or other security principal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PrincipalId(u64);
+
+impl PrincipalId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+/// Kernel-assigned identity for a file, device, service, process, or IPC object.
 /// It is an identifier, not a pointer or a user-controlled memory address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ResourceId(u64);
@@ -89,6 +103,7 @@ impl CapabilityHandle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry {
+    owner: PrincipalId,
     resource: ResourceId,
     rights: Rights,
 }
@@ -123,6 +138,7 @@ pub enum CapabilityError {
     CapacityExceeded,
     SlotIndexOverflow,
     StaleHandle,
+    PrincipalMismatch,
     ResourceMismatch,
     PermissionDenied,
     DelegationEscalation,
@@ -130,9 +146,9 @@ pub enum CapabilityError {
 
 /// A bounded capability table. It never allocates memory dynamically.
 ///
-/// grant is a privileged kernel operation: do not expose it directly to
-/// applications. Give applications opaque handles and validate every use
-/// through check at the resource-owning service boundary.
+/// grant, revoke, revoke_subject, and revoke_resource are privileged kernel
+/// operations. Applications receive opaque handles only. Every resource
+/// operation must pass the caller's PrincipalId to check at the service boundary.
 pub struct CapabilityTable<const CAPACITY: usize> {
     slots: [Slot; CAPACITY],
     active: usize,
@@ -158,48 +174,57 @@ impl<const CAPACITY: usize> CapabilityTable<CAPACITY> {
         self.active == 0
     }
 
-    /// Creates a new capability. Only trusted kernel services should call this.
+    /// Creates a capability for one specific principal.
+    /// Only trusted kernel services should call this method.
     pub fn grant(
         &mut self,
+        owner: PrincipalId,
         resource: ResourceId,
         rights: Rights,
     ) -> Result<CapabilityHandle, CapabilityError> {
         validate_rights(rights)?;
-        self.insert(Entry { resource, rights })
+        self.insert(Entry {
+            owner,
+            resource,
+            rights,
+        })
     }
 
-    /// Creates an independent capability with a strict subset of the parent's
-    /// rights. Revoking this handle does not revoke the parent; revoking a
-    /// resource with revoke_resource invalidates every handle for that object.
+    /// Delegates a strict subset of the caller's rights to another principal.
+    /// The new handle is bound to the recipient and cannot be used by the sender.
     pub fn delegate(
         &mut self,
         parent: CapabilityHandle,
+        from: PrincipalId,
+        to: PrincipalId,
         delegated_rights: Rights,
     ) -> Result<CapabilityHandle, CapabilityError> {
         validate_rights(delegated_rights)?;
-        let parent_entry = self.resolve(parent)?;
+        let parent_entry = self.resolve(parent, from)?;
 
         if !parent_entry.rights.contains(delegated_rights) {
             return Err(CapabilityError::DelegationEscalation);
         }
 
         self.insert(Entry {
+            owner: to,
             resource: parent_entry.resource,
             rights: delegated_rights,
         })
     }
 
-    /// Checks both object identity and every requested right.
+    /// Checks principal ownership, object identity, and every requested right.
     ///
     /// The caller must pass a kernel-resolved resource ID, never a user pointer.
     pub fn check(
         &self,
         handle: CapabilityHandle,
+        caller: PrincipalId,
         resource: ResourceId,
         required: Rights,
     ) -> Result<(), CapabilityError> {
         validate_rights(required)?;
-        let entry = self.resolve(handle)?;
+        let entry = self.resolve(handle, caller)?;
 
         if entry.resource != resource {
             return Err(CapabilityError::ResourceMismatch);
@@ -211,15 +236,17 @@ impl<const CAPACITY: usize> CapabilityTable<CAPACITY> {
         Ok(())
     }
 
-    /// Returns the rights held by a live handle after validating its generation.
+    /// Returns rights only to the principal that owns this live handle.
     pub fn rights(
         &self,
         handle: CapabilityHandle,
+        caller: PrincipalId,
     ) -> Result<Rights, CapabilityError> {
-        Ok(self.resolve(handle)?.rights)
+        Ok(self.resolve(handle, caller)?.rights)
     }
 
     /// Revokes exactly one handle and advances its generation.
+    /// This is a privileged kernel operation.
     pub fn revoke(
         &mut self,
         handle: CapabilityHandle,
@@ -238,8 +265,23 @@ impl<const CAPACITY: usize> CapabilityTable<CAPACITY> {
         Ok(())
     }
 
-    /// Revokes all handles for a resource, including independently delegated
-    /// handles. This is the resource owner's emergency revocation operation.
+    /// Revokes every capability owned by an exiting or terminated principal.
+    pub fn revoke_subject(&mut self, owner: PrincipalId) -> usize {
+        let mut revoked = 0;
+
+        for slot in &mut self.slots {
+            if matches!(slot.entry, Some(entry) if entry.owner == owner) {
+                slot.invalidate();
+                revoked += 1;
+            }
+        }
+
+        self.active -= revoked;
+        revoked
+    }
+
+    /// Revokes all handles for a resource, including delegated handles owned
+    /// by other principals. Use this when the resource is removed or compromised.
     pub fn revoke_resource(&mut self, resource: ResourceId) -> usize {
         let mut revoked = 0;
 
@@ -257,6 +299,7 @@ impl<const CAPACITY: usize> CapabilityTable<CAPACITY> {
     fn resolve(
         &self,
         handle: CapabilityHandle,
+        caller: PrincipalId,
     ) -> Result<Entry, CapabilityError> {
         let slot = self
             .slots
@@ -267,7 +310,12 @@ impl<const CAPACITY: usize> CapabilityTable<CAPACITY> {
             return Err(CapabilityError::StaleHandle);
         }
 
-        slot.entry.ok_or(CapabilityError::StaleHandle)
+        let entry = slot.entry.ok_or(CapabilityError::StaleHandle)?;
+        if entry.owner != caller {
+            return Err(CapabilityError::PrincipalMismatch);
+        }
+
+        Ok(entry)
     }
 
     fn insert(
@@ -309,8 +357,11 @@ fn validate_rights(rights: Rights) -> Result<(), CapabilityError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CapabilityError, CapabilityTable, ResourceId, Rights};
+    use super::{CapabilityError, CapabilityTable, PrincipalId, ResourceId, Rights};
 
+    const PROCESS_A: PrincipalId = PrincipalId::new(1);
+    const PROCESS_B: PrincipalId = PrincipalId::new(2);
+    const PROCESS_C: PrincipalId = PrincipalId::new(3);
     const FILE_A: ResourceId = ResourceId::new(10);
     const FILE_B: ResourceId = ResourceId::new(11);
 
@@ -324,23 +375,38 @@ mod tests {
     #[test]
     fn grants_only_the_rights_requested_by_the_kernel() {
         let mut table = CapabilityTable::<4>::new();
-        let handle = table.grant(FILE_A, Rights::READ).unwrap();
+        let handle = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
 
-        assert_eq!(table.rights(handle), Ok(Rights::READ));
-        assert_eq!(table.check(handle, FILE_A, Rights::READ), Ok(()));
+        assert_eq!(table.rights(handle, PROCESS_A), Ok(Rights::READ));
+        assert_eq!(table.check(handle, PROCESS_A, FILE_A, Rights::READ), Ok(()));
         assert_eq!(
-            table.check(handle, FILE_A, Rights::WRITE),
+            table.check(handle, PROCESS_A, FILE_A, Rights::WRITE),
             Err(CapabilityError::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn capability_handles_are_bound_to_their_owner() {
+        let mut table = CapabilityTable::<2>::new();
+        let handle = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
+
+        assert_eq!(
+            table.check(handle, PROCESS_B, FILE_A, Rights::READ),
+            Err(CapabilityError::PrincipalMismatch)
+        );
+        assert_eq!(
+            table.rights(handle, PROCESS_B),
+            Err(CapabilityError::PrincipalMismatch)
         );
     }
 
     #[test]
     fn resource_identity_is_checked_not_just_the_handle() {
         let mut table = CapabilityTable::<2>::new();
-        let handle = table.grant(FILE_A, Rights::READ).unwrap();
+        let handle = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
 
         assert_eq!(
-            table.check(handle, FILE_B, Rights::READ),
+            table.check(handle, PROCESS_A, FILE_B, Rights::READ),
             Err(CapabilityError::ResourceMismatch)
         );
     }
@@ -349,35 +415,62 @@ mod tests {
     fn combined_rights_require_every_bit() {
         let mut table = CapabilityTable::<2>::new();
         let handle = table
-            .grant(FILE_A, Rights::READ.union(Rights::WRITE))
+            .grant(PROCESS_A, FILE_A, Rights::READ.union(Rights::WRITE))
             .unwrap();
 
         assert_eq!(
-            table.check(handle, FILE_A, Rights::READ.union(Rights::WRITE)),
+            table.check(
+                handle,
+                PROCESS_A,
+                FILE_A,
+                Rights::READ.union(Rights::WRITE)
+            ),
             Ok(())
         );
         assert_eq!(
-            table.check(handle, FILE_A, Rights::READ.union(Rights::DELETE)),
+            table.check(
+                handle,
+                PROCESS_A,
+                FILE_A,
+                Rights::READ.union(Rights::DELETE)
+            ),
             Err(CapabilityError::PermissionDenied)
         );
     }
 
     #[test]
-    fn delegation_can_only_reduce_rights() {
+    fn delegation_reduces_rights_and_changes_the_owner() {
         let mut table = CapabilityTable::<4>::new();
         let parent = table
-            .grant(FILE_A, Rights::READ.union(Rights::WRITE))
+            .grant(PROCESS_A, FILE_A, Rights::READ.union(Rights::WRITE))
             .unwrap();
-        let child = table.delegate(parent, Rights::READ).unwrap();
+        let child = table
+            .delegate(parent, PROCESS_A, PROCESS_B, Rights::READ)
+            .unwrap();
 
-        assert_eq!(table.check(child, FILE_A, Rights::READ), Ok(()));
+        assert_eq!(table.check(child, PROCESS_B, FILE_A, Rights::READ), Ok(()));
         assert_eq!(
-            table.check(child, FILE_A, Rights::WRITE),
-            Err(CapabilityError::PermissionDenied)
+            table.check(child, PROCESS_A, FILE_A, Rights::READ),
+            Err(CapabilityError::PrincipalMismatch)
         );
         assert_eq!(
-            table.delegate(child, Rights::WRITE),
+            table.check(child, PROCESS_B, FILE_A, Rights::WRITE),
+            Err(CapabilityError::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn delegation_cannot_escalate_or_start_from_another_owner() {
+        let mut table = CapabilityTable::<4>::new();
+        let parent = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
+
+        assert_eq!(
+            table.delegate(parent, PROCESS_A, PROCESS_B, Rights::WRITE),
             Err(CapabilityError::DelegationEscalation)
+        );
+        assert_eq!(
+            table.delegate(parent, PROCESS_B, PROCESS_C, Rights::READ),
+            Err(CapabilityError::PrincipalMismatch)
         );
     }
 
@@ -397,11 +490,11 @@ mod tests {
     #[test]
     fn revoked_handles_are_stale() {
         let mut table = CapabilityTable::<2>::new();
-        let handle = table.grant(FILE_A, Rights::READ).unwrap();
+        let handle = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
         table.revoke(handle).unwrap();
 
         assert_eq!(
-            table.check(handle, FILE_A, Rights::READ),
+            table.check(handle, PROCESS_A, FILE_A, Rights::READ),
             Err(CapabilityError::StaleHandle)
         );
         assert_eq!(table.active_count(), 0);
@@ -410,35 +503,57 @@ mod tests {
     #[test]
     fn reusing_a_slot_does_not_revive_an_old_handle() {
         let mut table = CapabilityTable::<1>::new();
-        let old = table.grant(FILE_A, Rights::READ).unwrap();
+        let old = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
         table.revoke(old).unwrap();
-        let new = table.grant(FILE_B, Rights::WRITE).unwrap();
+        let new = table.grant(PROCESS_B, FILE_B, Rights::WRITE).unwrap();
 
         assert_eq!(old.slot(), new.slot());
         assert_ne!(old.generation(), new.generation());
         assert_eq!(
-            table.check(old, FILE_A, Rights::READ),
+            table.check(old, PROCESS_A, FILE_A, Rights::READ),
             Err(CapabilityError::StaleHandle)
         );
-        assert_eq!(table.check(new, FILE_B, Rights::WRITE), Ok(()));
+        assert_eq!(table.check(new, PROCESS_B, FILE_B, Rights::WRITE), Ok(()));
     }
 
     #[test]
-    fn revoking_a_resource_invalidates_every_delegated_handle() {
+    fn exiting_a_process_revokes_all_its_capabilities() {
+        let mut table = CapabilityTable::<5>::new();
+        let a_file = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
+        let a_device = table.grant(PROCESS_A, FILE_B, Rights::CONTROL).unwrap();
+        let b_file = table.grant(PROCESS_B, FILE_A, Rights::READ).unwrap();
+
+        assert_eq!(table.revoke_subject(PROCESS_A), 2);
+        assert_eq!(table.active_count(), 1);
+        assert_eq!(
+            table.check(a_file, PROCESS_A, FILE_A, Rights::READ),
+            Err(CapabilityError::StaleHandle)
+        );
+        assert_eq!(
+            table.check(a_device, PROCESS_A, FILE_B, Rights::CONTROL),
+            Err(CapabilityError::StaleHandle)
+        );
+        assert_eq!(table.check(b_file, PROCESS_B, FILE_A, Rights::READ), Ok(()));
+    }
+
+    #[test]
+    fn resource_revocation_invalidates_handles_for_every_owner() {
         let mut table = CapabilityTable::<4>::new();
         let parent = table
-            .grant(FILE_A, Rights::READ.union(Rights::WRITE))
+            .grant(PROCESS_A, FILE_A, Rights::READ.union(Rights::WRITE))
             .unwrap();
-        let child = table.delegate(parent, Rights::READ).unwrap();
+        let child = table
+            .delegate(parent, PROCESS_A, PROCESS_B, Rights::READ)
+            .unwrap();
 
         assert_eq!(table.revoke_resource(FILE_A), 2);
         assert_eq!(table.active_count(), 0);
         assert_eq!(
-            table.check(parent, FILE_A, Rights::READ),
+            table.check(parent, PROCESS_A, FILE_A, Rights::READ),
             Err(CapabilityError::StaleHandle)
         );
         assert_eq!(
-            table.check(child, FILE_A, Rights::READ),
+            table.check(child, PROCESS_B, FILE_A, Rights::READ),
             Err(CapabilityError::StaleHandle)
         );
     }
@@ -447,14 +562,16 @@ mod tests {
     fn revoking_one_handle_does_not_revoke_another_handle() {
         let mut table = CapabilityTable::<4>::new();
         let parent = table
-            .grant(FILE_A, Rights::READ.union(Rights::WRITE))
+            .grant(PROCESS_A, FILE_A, Rights::READ.union(Rights::WRITE))
             .unwrap();
-        let child = table.delegate(parent, Rights::READ).unwrap();
+        let child = table
+            .delegate(parent, PROCESS_A, PROCESS_B, Rights::READ)
+            .unwrap();
 
         table.revoke(child).unwrap();
-        assert_eq!(table.check(parent, FILE_A, Rights::WRITE), Ok(()));
+        assert_eq!(table.check(parent, PROCESS_A, FILE_A, Rights::WRITE), Ok(()));
         assert_eq!(
-            table.check(child, FILE_A, Rights::READ),
+            table.check(child, PROCESS_B, FILE_A, Rights::READ),
             Err(CapabilityError::StaleHandle)
         );
     }
@@ -462,38 +579,39 @@ mod tests {
     #[test]
     fn full_table_rejects_new_grants_without_overwriting_existing_entries() {
         let mut table = CapabilityTable::<1>::new();
-        let handle = table.grant(FILE_A, Rights::READ).unwrap();
+        let handle = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
 
         assert_eq!(
-            table.grant(FILE_B, Rights::WRITE),
+            table.grant(PROCESS_B, FILE_B, Rights::WRITE),
             Err(CapabilityError::CapacityExceeded)
         );
-        assert_eq!(table.check(handle, FILE_A, Rights::READ), Ok(()));
+        assert_eq!(table.check(handle, PROCESS_A, FILE_A, Rights::READ), Ok(()));
     }
 
     #[test]
     fn generation_overflow_retires_the_slot_instead_of_reusing_it() {
         let mut table = CapabilityTable::<1>::new();
         table.slots[0].generation = u32::MAX;
-        let handle = table.grant(FILE_A, Rights::READ).unwrap();
+        let handle = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
 
         table.revoke(handle).unwrap();
         assert_eq!(
-            table.grant(FILE_B, Rights::WRITE),
+            table.grant(PROCESS_B, FILE_B, Rights::WRITE),
             Err(CapabilityError::CapacityExceeded)
         );
         assert_eq!(
-            table.check(handle, FILE_A, Rights::READ),
+            table.check(handle, PROCESS_A, FILE_A, Rights::READ),
             Err(CapabilityError::StaleHandle)
         );
     }
 
     #[test]
-    fn revoking_unknown_resource_is_a_no_op() {
+    fn revoking_unknown_subject_or_resource_is_a_no_op() {
         let mut table = CapabilityTable::<2>::new();
-        let handle = table.grant(FILE_A, Rights::READ).unwrap();
+        let handle = table.grant(PROCESS_A, FILE_A, Rights::READ).unwrap();
 
+        assert_eq!(table.revoke_subject(PROCESS_C), 0);
         assert_eq!(table.revoke_resource(FILE_B), 0);
-        assert_eq!(table.check(handle, FILE_A, Rights::READ), Ok(()));
+        assert_eq!(table.check(handle, PROCESS_A, FILE_A, Rights::READ), Ok(()));
     }
 }

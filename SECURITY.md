@@ -15,7 +15,7 @@ No security control is considered complete until it has an implementation, negat
 - SMEP and SMAP are enabled when reported by CPUID. They are optional because the first hardware target is an older x86_64 laptop.
 - The VM policy rejects writable+executable regions. Kernel data mappings use NX; guard pages remain unmapped.
 - The QEMU smoke test requires the NX and write-protect indicators to be present in the serial boot log.
-- The standalone rustos-security-core crate provides a fixed-capacity capability table with opaque generation handles, per-resource rights, subset-only delegation, individual revocation, and resource-wide revocation. This policy core is tested but is not yet connected to kernel system calls, files, or devices.
+- The standalone rustos-security-core crate provides a fixed-capacity capability table with opaque generation handles bound to a specific principal, per-resource rights, subset-only cross-principal delegation, per-process revocation, and resource-wide revocation. This policy core is tested but is not yet connected to kernel system calls, files, or devices.
 
 These protections reduce memory-corruption impact. They do not prove the absence of bugs, and they do not isolate applications because user-mode processes do not exist yet.
 
@@ -35,7 +35,7 @@ These protections reduce memory-corruption impact. They do not prove the absence
 - Keep the number of unsafe blocks small; document safety invariants and review each new unsafe block.
 
 ### Processes, drivers, and services
-- Connect the capability table to process handles, system calls, filesystem objects, device interfaces, and IPC endpoints before any user-mode application can access them.
+- Connect principal-bound capability checks to process handles, system calls, filesystem objects, device interfaces, and IPC endpoints before any user-mode application can access them.
 - Run applications in user mode with no ambient device or filesystem authority.
 - Use capability handles and default-deny access to files, devices, and IPC endpoints.
 - Keep drivers small; validate all hardware-controlled lengths and descriptors. Isolate drivers where hardware and kernel architecture permit.
