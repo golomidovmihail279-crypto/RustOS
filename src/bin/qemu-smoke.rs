@@ -70,7 +70,8 @@ fn main() -> ExitCode {
     let mut kernel_vm_ready = false;
     let mut security_marker_seen = false;
     let mut required_cpu_protections_ready = false;
-    let mut double_fault_ist_ready = false;
+    let mut double_fault_ist_marker_seen = false;
+    let mut double_fault_ist_configuration_ready = false;
     let mut timer_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
@@ -108,7 +109,11 @@ fn main() -> ExitCode {
                         line.contains("NX=true") && line.contains("WP=true");
                 }
                 if line.contains(DOUBLE_FAULT_IST_MARKER) {
-                    double_fault_ist_ready = line.contains("Double-fault IST: 16384 bytes, slot 0");
+                    double_fault_ist_marker_seen = true;
+                }
+                if line.contains("Double-fault IST:") {
+                    double_fault_ist_configuration_ready =
+                        line.contains("16384 bytes, slot 0");
                 }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
@@ -145,14 +150,15 @@ fn main() -> ExitCode {
         && kernel_vm_ready
         && security_marker_seen
         && required_cpu_protections_ready
-        && double_fault_ist_ready
+        && double_fault_ist_marker_seen
+        && double_fault_ist_configuration_ready
         && timer_ready
     {
         println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU memory protections, double-fault IST, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, NX/WP: {}, double-fault IST: {}, timer IRQ: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, timer IRQ: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -163,7 +169,8 @@ fn main() -> ExitCode {
             kernel_vm_ready,
             security_marker_seen,
             required_cpu_protections_ready,
-            double_fault_ist_ready,
+            double_fault_ist_marker_seen,
+            double_fault_ist_configuration_ready,
             timer_ready
         );
         ExitCode::FAILURE
