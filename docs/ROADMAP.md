@@ -58,9 +58,11 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Print page-fault CR2, error flags, and CPU interrupt frame before fail-stop
 - [x] PIT timer at 100 Hz on the legacy 8259 PIC
 - [x] PS/2 keyboard IRQ input with a bounded lock-free scancode queue
+- [x] Standard PS/2 pointing-device IRQ12 input with a bounded lock-free packet queue
 - [x] Basic allocation-free framebuffer text console with scrolling and PS/2 keyboard echo
 - [ ] Interactive command shell
 - [x] Initial read-only PCI device discovery and hardware ID report
+- [x] PCI display-controller inventory with vendor/device IDs and QEMU smoke coverage
 
 ## Milestone 2 — Core operating-system services
 
@@ -86,10 +88,11 @@ RustOS is an experimental operating system with all first-party system and appli
 
 ## Milestone 4 — User environment
 
-- [ ] Full window manager and mouse support
-- [x] Initial keyboard-navigable framebuffer desktop shell with Start menu, dock, taskbar, System Information, and application status windows
+- [ ] Full multi-window manager and compositor
+- [x] Basic PS/2 pointer, click handling, Start-menu/dock launchers, close control, and title-bar dragging
+- [x] Initial framebuffer desktop shell with Start menu, dock, taskbar, System Information, status windows, and basic pointer interaction
 - [ ] Functional file manager and mounted filesystems
-- [x] Fixed-capacity diagnostic shell (HELP, INFO, CPU, MEMORY, DEVICES/PCI, CLEAR, VERSION)
+- [x] Fixed-capacity diagnostic shell (HELP, INFO, CPU, MEMORY, DEVICES/PCI, GPU, CLEAR, VERSION)
 - [x] Terminal window hosted by the framebuffer desktop
 - [ ] Full terminal with command execution and job control
 - [ ] Rust application format and system API
@@ -101,7 +104,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Initial no_std HTML tokenizer with unit tests
 - [ ] Local HTML document viewer
 - [ ] HTML and DOM
-- [ ] Basic CSS layout
+- [x] Initial basic CSS selector/style parser and block/inline layout core
+- [ ] Expand CSS compatibility and connect a framebuffer page renderer
 - [ ] Software page renderer
 - [ ] Network stack integration
 - [ ] HTTPS and certificate validation
