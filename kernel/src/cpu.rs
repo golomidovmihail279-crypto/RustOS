@@ -10,7 +10,7 @@ pub struct CpuInfo {
     pub family: u16,
     pub model: u16,
     pub stepping: u8,
-    pub logical_processors: u8,
+    pub maximum_addressable_logical_processor_ids: u8,
     pub physical_address_bits: u8,
     pub long_mode: bool,
     pub nx: bool,
@@ -96,7 +96,7 @@ impl CpuInfo {
             family,
             model,
             stepping,
-            logical_processors: ((leaf_one_ebx >> 16) & 0xFF) as u8,
+            maximum_addressable_logical_processor_ids: ((leaf_one_ebx >> 16) & 0xFF) as u8,
             physical_address_bits,
             long_mode: extended_edx & (1 << 29) != 0,
             nx: extended_edx & (1 << 20) != 0,
@@ -132,13 +132,21 @@ impl CpuInfo {
         );
         let _ = writeln!(
             output,
-            "CPU baseline: x86_64={}, SSE2={}, NX={}, physical address bits={}, logical processors={}",
+            "CPU baseline: x86_64={}, SSE2={}, NX={}, physical address bits={}",
             self.long_mode,
             self.sse2,
             self.nx,
-            self.physical_address_bits,
-            self.logical_processors
+            self.physical_address_bits
         );
+        if self.maximum_addressable_logical_processor_ids == 0 {
+            let _ = writeln!(output, "CPU topology: logical processor ID limit not reported");
+        } else {
+            let _ = writeln!(
+                output,
+                "CPU topology: maximum addressable logical processor IDs={}",
+                self.maximum_addressable_logical_processor_ids
+            );
+        }
         let _ = writeln!(
             output,
             "CPU optional: SSE3={}, SSSE3={}, SSE4.1={}, SSE4.2={}, AVX hardware={}, AVX2 hardware={}, SMEP hardware={}, SMAP hardware={}, invariant TSC={}, hypervisor={}",

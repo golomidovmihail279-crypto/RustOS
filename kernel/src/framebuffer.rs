@@ -152,7 +152,7 @@ impl<'a> TextConsole<'a> {
                 let _ = self.write_char(character);
             }
             Key::Enter => {
-                let _ = self.write_str("\n> ");
+                let _ = self.write_char('\n');
             }
             Key::Backspace => self.backspace(),
             Key::Tab => {
