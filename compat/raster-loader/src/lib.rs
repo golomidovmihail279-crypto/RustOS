@@ -761,6 +761,26 @@ mod tests {
         file
     }
 
+    fn pe_with_import_thunk(thunk_value: u64, imported_name: Option<&[u8]>) -> Vec<u8> {
+        let mut file = valid_pe();
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 8, 0x1100);
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 12, 40);
+
+        // One IMAGE_IMPORT_DESCRIPTOR, followed by its null terminator.
+        put_u32(&mut file, 0x300, 0x1140);
+        put_u32(&mut file, 0x30C, 0x1130);
+        put_u32(&mut file, 0x310, 0x1150);
+        file[0x330..0x33D].copy_from_slice(b"KERNELBASE.dll\\0");
+        put_u64(&mut file, 0x340, thunk_value);
+        put_u64(&mut file, 0x348, 0);
+        if let Some(name) = imported_name {
+            put_u16(&mut file, 0x360, 7);
+            file[0x362..0x362 + name.len()].copy_from_slice(name);
+            file[0x362 + name.len()] = 0;
+        }
+        file
+    }
+
     fn pe_with_export(
         name: &[u8],
         target_rva: u32,
@@ -790,6 +810,66 @@ mod tests {
             file[0x360 + forwarder.len()] = 0;
         }
         file
+    }
+
+    #[test]
+    fn binds_named_and_ordinal_imports_into_the_iat_transactionally() {
+        let kernelbase = pe_with_export(b"Sleep", 0x1000, None);
+        let mut catalog = ModuleCatalog::new();
+        catalog
+            .register_module(b"KERNELBASE.dll", &kernelbase, 0x0000_0001_8000_0000)
+            .unwrap();
+
+        let named_file = pe_with_import_thunk(0x1160, Some(b"Sleep"));
+        let mut named_image = map_pe32_plus(&named_file, PREFERRED_BASE).unwrap();
+        assert_eq!(named_image.unresolved_import_count(), 1);
+        assert!(named_image.has_unresolved_imports());
+        assert_eq!(
+            &named_image.bytes()[0x1150..0x1158],
+            &[0_u8; 8]
+        );
+
+        assert_eq!(
+            super::bind_import_address_table(&named_file, &mut named_image, &catalog),
+            Ok(1)
+        );
+        assert_eq!(
+            u64::from_le_bytes(named_image.bytes()[0x1150..0x1158].try_into().unwrap()),
+            0x0000_0001_8000_1000
+        );
+        assert_eq!(named_image.unresolved_import_count(), 0);
+        assert!(!named_image.has_unresolved_imports());
+
+        let ordinal_file = pe_with_import_thunk(0x8000_0000_0000_0001, None);
+        let mut ordinal_image = map_pe32_plus(&ordinal_file, PREFERRED_BASE).unwrap();
+        assert_eq!(
+            super::bind_import_address_table(&ordinal_file, &mut ordinal_image, &catalog),
+            Ok(1)
+        );
+        assert_eq!(
+            u64::from_le_bytes(ordinal_image.bytes()[0x1150..0x1158].try_into().unwrap()),
+            0x0000_0001_8000_1000
+        );
+    }
+
+    #[test]
+    fn failed_import_resolution_does_not_partially_patch_the_iat() {
+        let kernelbase = pe_with_export(b"Beep", 0x1000, None);
+        let mut catalog = ModuleCatalog::new();
+        catalog
+            .register_module(b"KERNELBASE", &kernelbase, 0x0000_0001_8000_0000)
+            .unwrap();
+
+        let file = pe_with_import_thunk(0x1160, Some(b"Sleep"));
+        let mut image = map_pe32_plus(&file, PREFERRED_BASE).unwrap();
+        let before = image.bytes()[0x1150..0x1158].to_vec();
+
+        assert_eq!(
+            super::bind_import_address_table(&file, &mut image, &catalog),
+            Err(super::IatBindError::Export(ExportResolveError::ExportNotFound))
+        );
+        assert_eq!(&image.bytes()[0x1150..0x1158], before.as_slice());
+        assert_eq!(image.unresolved_import_count(), 1);
     }
 
     #[test]
