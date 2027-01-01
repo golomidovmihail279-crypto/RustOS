@@ -9,6 +9,10 @@ edition = "2024"
 description = "A small x86_64 operating system written in Rust"
 license = "MIT"
 
+[features]
+# Opt-in QEMU-only privilege-transition smoke test. Default boots keep the desktop running.
+ring3-smoke = ["kernel/ring3-smoke"]
+
 [build-dependencies]
 kernel = { path = "kernel", artifact = "bin", target = "x86_64-unknown-none" }
 bootloader = "0.11.17"
