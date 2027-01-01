@@ -301,6 +301,33 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         panic!("Guarded kernel task stack verification failed");
     }
 
+    // Configure the TSS privilege stack used by CPU transitions from ring 3 to
+    // ring 0. This is separate from the double-fault IST stack.
+    gdt::set_kernel_stack_top(kernel_task_stack.top())
+        .unwrap_or_else(|error| panic!("Could not configure TSS.RSP0: {:?}", error));
+    let user_code_selector = gdt::user_code_selector_raw()
+        .unwrap_or_else(|error| panic!("User code selector unavailable: {:?}", error));
+    let user_data_selector = gdt::user_data_selector_raw()
+        .unwrap_or_else(|error| panic!("User data selector unavailable: {:?}", error));
+    let configured_ring0_stack = gdt::kernel_stack_top();
+    let user_gdt_ready = gdt::user_segments_ready()
+        && user_code_selector != user_data_selector
+        && user_code_selector & 3 == 3
+        && user_data_selector & 3 == 3
+        && configured_ring0_stack == Some(kernel_task_stack.top());
+    if !user_gdt_ready {
+        panic!("Ring-3 GDT/TSS configuration verification failed");
+    }
+    if let Some(mut output) = serial() {
+        let _ = writeln!(
+            output,
+            "RUSTOS_USER_GDT_READY code={:#x} data={:#x} rsp0={:#018x}",
+            user_code_selector,
+            user_data_selector,
+            kernel_task_stack.top()
+        );
+    }
+
     interrupts::init(keyboard_ready, mouse_ready);
 
     // Create a private lower-half page-table root while retaining the kernel's
