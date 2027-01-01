@@ -786,14 +786,14 @@ impl<const N: usize> ThreadTable<N> {
         }
     }
 
-    pub fn spawn(
+    pub fn spawn<const R: usize>(
         &mut self,
         process: &ProcessControlBlock,
         start_address: u64,
         argument: u64,
         stack_base: u64,
         teb_address: u64,
-        address_space: &AddressSpace<N>,
+        address_space: &AddressSpace<R>,
     ) -> Result<ThreadId, NtStatus> {
         if process.state().is_terminal() {
             return Err(NtStatus::PROCESS_IS_TERMINATING);
@@ -929,6 +929,235 @@ impl<const N: usize> Default for ThreadTable<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn thread_test_space() -> AddressSpace<4> {
+        let mut address_space = AddressSpace::new();
+        address_space
+            .map(MemoryRegion {
+                base: 0x400000,
+                size: 0x3000,
+                protection: MemoryProtection::READ_EXECUTE,
+                kind: MemoryRegionKind::Image,
+            })
+            .unwrap();
+        address_space
+            .map(MemoryRegion {
+                base: 0x800000,
+                size: 0x4000,
+                protection: MemoryProtection::READ_WRITE,
+                kind: MemoryRegionKind::Stack,
+            })
+            .unwrap();
+        address_space
+            .map(MemoryRegion {
+                base: 0x900000,
+                size: PAGE_SIZE,
+                protection: MemoryProtection::READ_WRITE,
+                kind: MemoryRegionKind::ThreadEnvironment,
+            })
+            .unwrap();
+        address_space
+    }
+
+    fn ready_test_process(process_id: u64) -> ProcessControlBlock {
+        let mut process =
+            ProcessControlBlock::new(process_id, None, 0x400000, 0x3000, 0x401000)
+                .unwrap();
+        process.mark_ready().unwrap();
+        process
+    }
+
+    #[test]
+    fn thread_spawn_validates_executable_entry_stack_and_teb() {
+        let address_space = thread_test_space();
+        let process = ready_test_process(7);
+        let mut threads = ThreadTable::<2>::new();
+
+        let id = threads
+            .spawn(
+                &process,
+                0x401000,
+                0x1234,
+                0x800000,
+                0x900000,
+                &address_space,
+            )
+            .unwrap();
+        let thread = threads.get(id).unwrap();
+        assert_eq!(thread.state(), ThreadState::Ready);
+        assert_eq!(thread.process_id(), 7);
+        assert_eq!(
+            thread.bootstrap(),
+            ThreadBootstrap {
+                process_id: 7,
+                thread_id: id,
+                start_address: 0x401000,
+                argument: 0x1234,
+                stack_base: 0x800000,
+                stack_size: 0x4000,
+                stack_top: 0x804000,
+                teb_address: 0x900000,
+            }
+        );
+
+        assert_eq!(
+            threads.spawn(
+                &process,
+                0x800000,
+                0,
+                0x800000,
+                0x900000,
+                &address_space,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            threads.spawn(
+                &process,
+                0x401000,
+                0,
+                0x10000,
+                0x900000,
+                &address_space,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            threads.spawn(
+                &process,
+                0x401000,
+                0,
+                0x800000,
+                0x800000,
+                &address_space,
+            ),
+            Err(NtStatus::INVALID_PAGE_PROTECTION)
+        );
+    }
+
+    #[test]
+    fn thread_lifecycle_and_process_termination_are_enforced() {
+        let address_space = thread_test_space();
+        let process = ready_test_process(11);
+        let mut threads = ThreadTable::<4>::new();
+        let worker = threads
+            .spawn(
+                &process,
+                0x401000,
+                0,
+                0x800000,
+                0x900000,
+                &address_space,
+            )
+            .unwrap();
+        let second = threads
+            .spawn(
+                &process,
+                0x402000,
+                0x55,
+                0x800000,
+                0x900100,
+                &address_space,
+            )
+            .unwrap();
+
+        let worker_thread = threads.get_mut(worker).unwrap();
+        worker_thread.dispatch().unwrap();
+        worker_thread.block().unwrap();
+        worker_thread.wake().unwrap();
+        worker_thread.suspend().unwrap();
+        worker_thread.resume().unwrap();
+        worker_thread.dispatch().unwrap();
+        assert_eq!(worker_thread.terminate(5), Ok(()));
+        assert_eq!(
+            worker_thread.dispatch(),
+            Err(NtStatus::PROCESS_IS_TERMINATING)
+        );
+
+        assert_eq!(threads.live_count(11), 1);
+        assert_eq!(threads.terminate_process(11, 0), 1);
+        assert_eq!(threads.live_count(11), 0);
+        assert_eq!(
+            threads.get(second).unwrap().state(),
+            ThreadState::Terminated(0)
+        );
+        assert_eq!(threads.reap(worker).unwrap().state(), ThreadState::Terminated(5));
+        assert_eq!(
+            threads.reap(second).unwrap().state(),
+            ThreadState::Terminated(0)
+        );
+        assert!(threads.is_empty());
+    }
+
+    #[test]
+    fn thread_ids_are_not_reused_after_reaping_and_processes_are_isolated() {
+        let address_space = thread_test_space();
+        let first_process = ready_test_process(21);
+        let second_process = ready_test_process(22);
+        let mut threads = ThreadTable::<1>::new();
+
+        let first = threads
+            .spawn(
+                &first_process,
+                0x401000,
+                0,
+                0x800000,
+                0x900000,
+                &address_space,
+            )
+            .unwrap();
+        assert_eq!(threads.terminate_process(21, 0), 1);
+        threads.reap(first).unwrap();
+
+        let second = threads
+            .spawn(
+                &second_process,
+                0x401000,
+                0,
+                0x800000,
+                0x900000,
+                &address_space,
+            )
+            .unwrap();
+        assert!(second.get() > first.get());
+        assert_eq!(threads.live_count(21), 0);
+        assert_eq!(threads.live_count(22), 1);
+        assert_eq!(threads.get(first), None);
+    }
+
+    #[test]
+    fn thread_spawn_rejects_processes_that_are_not_ready_or_are_terminated() {
+        let address_space = thread_test_space();
+        let created =
+            ProcessControlBlock::new(31, None, 0x400000, 0x3000, 0x401000).unwrap();
+        let mut threads = ThreadTable::<2>::new();
+        assert_eq!(
+            threads.spawn(
+                &created,
+                0x401000,
+                0,
+                0x800000,
+                0x900000,
+                &address_space,
+            ),
+            Err(NtStatus::INVALID_DEVICE_STATE)
+        );
+
+        let mut terminated =
+            ProcessControlBlock::new(32, None, 0x400000, 0x3000, 0x401000).unwrap();
+        terminated.exit(0).unwrap();
+        assert_eq!(
+            threads.spawn(
+                &terminated,
+                0x401000,
+                0,
+                0x800000,
+                0x900000,
+                &address_space,
+            ),
+            Err(NtStatus::PROCESS_IS_TERMINATING)
+        );
+    }
 
     #[test]
     fn handle_table_checks_type_rights_and_generation() {
