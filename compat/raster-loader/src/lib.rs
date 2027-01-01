@@ -3,7 +3,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use raster_pe::{parse_pe, PeArchitecture, PeBaseRelocation, PeError, PeImage};
+use raster_pe::{parse_pe, PeArchitecture, PeBaseRelocation, PeError, PeExportTarget, PeImage};
 
 /// Upper bound for an image mapped by the early Raster loader.
 pub const MAX_IMAGE_SIZE_BYTES: usize = 128 * 1024 * 1024;
@@ -587,7 +587,7 @@ fn apply_x64_relocations(
 
 #[cfg(test)]
 mod tests {
-    use super::{map_pe32_plus, LoaderError};
+    use super::{map_pe32_plus, ExportLookup, ExportResolveError, LoaderError, ModuleCatalog};
     use alloc::vec;
     use alloc::vec::Vec;
     use raster_pe::PeArchitecture;
@@ -653,6 +653,150 @@ mod tests {
         put_u32(&mut file, 0x304, 10);
         put_u16(&mut file, 0x308, 0xA010);
         file
+    }
+
+    fn pe_with_export(
+        name: &[u8],
+        target_rva: u32,
+        forwarder: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let mut file = valid_pe();
+        put_u32(&mut file, OPTIONAL_OFFSET + 112, 0x1100);
+        put_u32(&mut file, OPTIONAL_OFFSET + 116, 0x80);
+
+        // IMAGE_EXPORT_DIRECTORY at RVA 0x1100 / file offset 0x300.
+        put_u32(&mut file, 0x300 + 16, 1);
+        put_u32(&mut file, 0x300 + 20, 1);
+        put_u32(&mut file, 0x300 + 24, 1);
+        put_u32(&mut file, 0x300 + 28, 0x1128);
+        put_u32(&mut file, 0x300 + 32, 0x112C);
+        put_u32(&mut file, 0x300 + 36, 0x1130);
+
+        // One function, one name, and a zero-based name ordinal.
+        put_u32(&mut file, 0x328, target_rva);
+        put_u32(&mut file, 0x32C, 0x1140);
+        put_u16(&mut file, 0x330, 0);
+        file[0x340..0x340 + name.len()].copy_from_slice(name);
+        file[0x340 + name.len()] = 0;
+
+        if let Some(forwarder) = forwarder {
+            file[0x360..0x360 + forwarder.len()].copy_from_slice(forwarder);
+            file[0x360 + forwarder.len()] = 0;
+        }
+        file
+    }
+
+    #[test]
+    fn resolves_named_and_ordinal_exports_with_case_insensitive_module_names() {
+        let kernelbase = pe_with_export(b"Sleep", 0x1000, None);
+        let mut catalog = ModuleCatalog::new();
+        catalog
+            .register_module(b"KERNELBASE.DLL", &kernelbase, 0x0000_0001_8000_0000)
+            .unwrap();
+
+        let by_name = catalog
+            .resolve(b"kernelbase", ExportLookup::Name(b"Sleep"))
+            .unwrap();
+        assert_eq!(by_name.module_name, b"kernelbase.dll");
+        assert_eq!(by_name.address, 0x0000_0001_8000_1000);
+        assert_eq!(by_name.ordinal, 1);
+        assert_eq!(by_name.forwarder_count, 0);
+
+        let by_ordinal = catalog
+            .resolve(b"KERNELBASE.dll", ExportLookup::Ordinal(1))
+            .unwrap();
+        assert_eq!(by_ordinal, by_name);
+    }
+
+    #[test]
+    fn follows_named_and_ordinal_forwarders_to_final_module() {
+        let kernelbase = pe_with_export(b"Sleep", 0x1000, None);
+        let named_forwarder = pe_with_export(b"CallSleep", 0x1160, Some(b"KERNELBASE.Sleep"));
+        let ordinal_forwarder =
+            pe_with_export(b"CallOrdinal", 0x1160, Some(b"KERNELBASE.dll.#1"));
+        let mut catalog = ModuleCatalog::new();
+        catalog
+            .register_module(b"kernelbase", &kernelbase, 0x0000_0001_8000_0000)
+            .unwrap();
+        catalog
+            .register_module(b"named.dll", &named_forwarder, 0x0000_0001_9000_0000)
+            .unwrap();
+        catalog
+            .register_module(b"ordinal.dll", &ordinal_forwarder, 0x0000_0001_A000_0000)
+            .unwrap();
+
+        let named = catalog
+            .resolve(b"NAMED.DLL", ExportLookup::Name(b"CallSleep"))
+            .unwrap();
+        assert_eq!(named.module_name, b"kernelbase.dll");
+        assert_eq!(named.address, 0x0000_0001_8000_1000);
+        assert_eq!(named.ordinal, 1);
+        assert_eq!(named.forwarder_count, 1);
+
+        let ordinal = catalog
+            .resolve(b"ordinal", ExportLookup::Name(b"CallOrdinal"))
+            .unwrap();
+        assert_eq!(ordinal.module_name, b"kernelbase.dll");
+        assert_eq!(ordinal.address, 0x0000_0001_8000_1000);
+        assert_eq!(ordinal.forwarder_count, 1);
+    }
+
+    #[test]
+    fn rejects_missing_duplicate_overlapping_and_invalid_modules() {
+        let image = pe_with_export(b"Run", 0x1000, None);
+        let mut catalog = ModuleCatalog::new();
+        assert_eq!(
+            catalog.register_module(b"../bad.dll", &image, 0x0000_0001_8000_0000),
+            Err(ExportResolveError::InvalidModuleName)
+        );
+
+        catalog
+            .register_module(b"sample.dll", &image, 0x0000_0001_8000_0000)
+            .unwrap();
+        assert_eq!(
+            catalog.register_module(b"SAMPLE", &image, 0x0000_0001_9000_0000),
+            Err(ExportResolveError::DuplicateModule)
+        );
+        assert_eq!(
+            catalog.register_module(b"overlap.dll", &image, 0x0000_0001_8000_1000),
+            Err(ExportResolveError::ModuleOverlap)
+        );
+        assert_eq!(
+            catalog.resolve(b"missing.dll", ExportLookup::Name(b"Run")),
+            Err(ExportResolveError::ModuleNotFound)
+        );
+        assert_eq!(
+            catalog.resolve(b"sample", ExportLookup::Name(b"Missing")),
+            Err(ExportResolveError::ExportNotFound)
+        );
+        assert_eq!(catalog.module_count(), 1);
+    }
+
+    #[test]
+    fn caps_forwarder_recursion_and_rejects_malformed_forwarders() {
+        let malformed = pe_with_export(b"Bad", 0x1160, Some(b"NoSeparator"));
+        let mut malformed_catalog = ModuleCatalog::new();
+        malformed_catalog
+            .register_module(b"malformed.dll", &malformed, 0x0000_0001_8000_0000)
+            .unwrap();
+        assert_eq!(
+            malformed_catalog.resolve(b"malformed", ExportLookup::Name(b"Bad")),
+            Err(ExportResolveError::InvalidForwarder)
+        );
+
+        let to_b = pe_with_export(b"ToB", 0x1160, Some(b"B.ToA"));
+        let to_a = pe_with_export(b"ToA", 0x1160, Some(b"A.ToB"));
+        let mut cyclic_catalog = ModuleCatalog::new();
+        cyclic_catalog
+            .register_module(b"A", &to_b, 0x0000_0001_8000_0000)
+            .unwrap();
+        cyclic_catalog
+            .register_module(b"B", &to_a, 0x0000_0001_9000_0000)
+            .unwrap();
+        assert_eq!(
+            cyclic_catalog.resolve(b"A", ExportLookup::Name(b"ToB")),
+            Err(ExportResolveError::ForwarderDepthExceeded)
+        );
     }
 
     #[test]
