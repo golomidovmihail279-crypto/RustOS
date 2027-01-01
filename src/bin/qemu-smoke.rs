@@ -166,7 +166,9 @@ fn main() -> ExitCode {
                         line.contains("read: true")
                             && line.contains("write: true")
                             && line.contains("NX execute rejected: true")
-                            && line.contains("unmapped cross-page rejected: true");
+                            && line.contains("unmapped cross-page rejected: true")
+                            && line.contains("safe copy round-trip: true")
+                            && line.contains("unsafe copy rejected: true");
                 }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
