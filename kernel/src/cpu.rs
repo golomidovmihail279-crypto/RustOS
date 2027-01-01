@@ -53,28 +53,29 @@ impl CpuInfo {
             }
         }
 
-        let leaf_one = if max_basic_leaf >= 1 {
-            // SAFETY: basic leaf one is supported by this processor.
-            unsafe { __cpuid(1) }
-        } else {
-            Default::default()
-        };
-        let (family, model, stepping) = decode_family_model(leaf_one.eax);
-
-        let extended_features = if max_extended_leaf >= 0x8000_0001 {
+        let (leaf_one_eax, leaf_one_ebx, leaf_one_ecx, leaf_one_edx) =
+            if max_basic_leaf >= 1 {
+                // SAFETY: basic leaf one is supported by this processor.
+                let leaf = unsafe { __cpuid(1) };
+                (leaf.eax, leaf.ebx, leaf.ecx, leaf.edx)
+            } else {
+                (0, 0, 0, 0)
+            };
+        let (extended_edx, extended_ecx) = if max_extended_leaf >= 0x8000_0001 {
             // SAFETY: extended feature leaf is supported above.
-            unsafe { __cpuid(0x8000_0001) }
+            let leaf = unsafe { __cpuid(0x8000_0001) };
+            (leaf.edx, leaf.ecx)
         } else {
-            Default::default()
+            (0, 0)
         };
-
-        let structured_features = if max_basic_leaf >= 7 {
+        let structured_ebx = if max_basic_leaf >= 7 {
             // SAFETY: structured feature leaf zero is supported above.
-            unsafe { __cpuid_count(7, 0) }
+            unsafe { __cpuid_count(7, 0) }.ebx
         } else {
-            Default::default()
+            0
         };
 
+        let (family, model, stepping) = decode_family_model(leaf_one_eax);
         let invariant_tsc = if max_extended_leaf >= 0x8000_0007 {
             // SAFETY: invariant TSC leaf is supported above.
             unsafe { __cpuid(0x8000_0007) }.edx & (1 << 8) != 0
@@ -95,17 +96,17 @@ impl CpuInfo {
             family,
             model,
             stepping,
-            logical_processors: ((leaf_one.ebx >> 16) & 0xFF) as u8,
+            logical_processors: ((leaf_one_ebx >> 16) & 0xFF) as u8,
             physical_address_bits,
-            long_mode: extended_features.edx & (1 << 29) != 0,
+            long_mode: extended_edx & (1 << 29) != 0,
             nx: extended_features.edx & (1 << 20) != 0,
-            sse2: leaf_one.edx & (1 << 26) != 0,
-            sse3: leaf_one.ecx & (1 << 0) != 0,
+            sse2: leaf_one_edx & (1 << 26) != 0,
+            sse3: leaf_one_ecx & (1 << 0) != 0,
             ssse3: leaf_one.ecx & (1 << 9) != 0,
             sse41: leaf_one.ecx & (1 << 19) != 0,
             sse42: leaf_one.ecx & (1 << 20) != 0,
             avx_hardware: leaf_one.ecx & (1 << 28) != 0,
-            avx2_hardware: structured_features.ebx & (1 << 5) != 0,
+            avx2_hardware: structured_ebx & (1 << 5) != 0,
             smep_hardware: structured_features.ebx & (1 << 7) != 0,
             smap_hardware: structured_features.ebx & (1 << 20) != 0,
             invariant_tsc,
