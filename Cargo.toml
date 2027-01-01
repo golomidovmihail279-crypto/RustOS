@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "apps/shell-core", "apps/exception-core", "apps/browser-core", "apps/office-core", "apps/sheets-core", "apps/input-core", "apps/memory-core", "compat/raster-pe", "compat/raster-loader", "apps/heap-core", "apps/task-core", "apps/fs-core", "apps/vm-core", "apps/security-core", "apps/user-access-core"]
+members = ["kernel", "apps/shell-core", "apps/exception-core", "apps/browser-core", "apps/office-core", "apps/sheets-core", "apps/input-core", "apps/memory-core", "compat/raster-pe", "compat/raster-loader", "apps/heap-core", "apps/task-core", "apps/fs-core", "apps/vm-core", "apps/security-core", "apps/user-access-core", "apps/framebuffer-core"]
 
 [package]
 name = "rustos"
