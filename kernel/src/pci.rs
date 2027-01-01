@@ -89,6 +89,92 @@ pub fn report_devices(output: &mut impl Write) -> usize {
     found
 }
 
+
+/// Reports PCI display-class functions without touching device configuration.
+///
+/// PCI identity is only an inventory hint: it does not prove that a usable
+/// graphics driver or a particular OpenGL/Vulkan version is available.
+pub fn report_graphics_devices(output: &mut impl Write) -> usize {
+    let mut found = 0usize;
+
+    for bus in 0_u16..=255 {
+        for device in 0_u8..32 {
+            let function_zero = unsafe { read_config(bus as u8, device, 0, 0x00) };
+            if (function_zero & 0xFFFF) as u16 == 0xFFFF {
+                continue;
+            }
+
+            let header = unsafe { read_config(bus as u8, device, 0, 0x0C) };
+            let header_type = ((header >> 16) & 0xFF) as u8;
+            let function_count = if header_type & 0x80 != 0 { 8 } else { 1 };
+
+            for function in 0..function_count {
+                let identity = if function == 0 {
+                    function_zero
+                } else {
+                    unsafe { read_config(bus as u8, device, function, 0x00) }
+                };
+                let vendor = (identity & 0xFFFF) as u16;
+                if vendor == 0xFFFF {
+                    continue;
+                }
+
+                let device_id = (identity >> 16) as u16;
+                let class_data = unsafe { read_config(bus as u8, device, function, 0x08) };
+                let class_code = (class_data >> 24) as u8;
+                if class_code != 0x03 {
+                    continue;
+                }
+
+                let subclass = (class_data >> 16) as u8;
+                let programming_interface = (class_data >> 8) as u8;
+                let _ = writeln!(
+                    output,
+                    "GPU {:02X}:{:02X}.{} {:04X}:{:04X} {} class {:02X}:{:02X} prog-if {:02X} ({})",
+                    bus,
+                    device,
+                    function,
+                    vendor,
+                    device_id,
+                    vendor_name(vendor),
+                    class_code,
+                    subclass,
+                    programming_interface,
+                    display_class_name(subclass)
+                );
+                found += 1;
+            }
+        }
+    }
+
+    if found == 0 {
+        let _ = writeln!(output, "NO PCI DISPLAY CONTROLLER FOUND");
+    }
+
+    found
+}
+
+fn vendor_name(vendor: u16) -> &'static str {
+    match vendor {
+        0x1002 => "AMD/ATI",
+        0x8086 => "INTEL",
+        0x10DE => "NVIDIA",
+        0x1234 => "QEMU",
+        0x15AD => "VMWARE",
+        _ => "UNKNOWN VENDOR",
+    }
+}
+
+fn display_class_name(subclass: u8) -> &'static str {
+    match subclass {
+        0x00 => "VGA COMPATIBLE",
+        0x01 => "XGA",
+        0x02 => "3D CONTROLLER",
+        0x80 => "OTHER DISPLAY",
+        _ => "UNKNOWN DISPLAY CLASS",
+    }
+}
+
 fn report_bars(
     output: &mut impl Write,
     bus: u8,
