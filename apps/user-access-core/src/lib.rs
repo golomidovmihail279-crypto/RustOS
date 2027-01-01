@@ -404,4 +404,154 @@ mod tests {
             Err(UserRangeError::OutOfBounds)
         );
     }
+
+    use super::{
+        validate_user_buffer_access, UserAccess, UserAccessError, UserPagePermissions,
+        UserPageTable,
+    };
+
+    struct TestPageTable {
+        pages: [Option<(u64, UserPagePermissions)>; 4],
+    }
+
+    impl TestPageTable {
+        fn new() -> Self {
+            Self { pages: [None; 4] }
+        }
+
+        fn map(&mut self, page_address: u64, permissions: UserPagePermissions) {
+            assert_eq!(page_address % PAGE_SIZE, 0);
+            let slot = self.pages.iter_mut().find(|slot| slot.is_none()).unwrap();
+            *slot = Some((page_address, permissions));
+        }
+    }
+
+    impl UserPageTable for TestPageTable {
+        fn permissions_for_page(&self, page_address: u64) -> Option<UserPagePermissions> {
+            self.pages
+                .iter()
+                .flatten()
+                .find(|(mapped_address, _)| *mapped_address == page_address)
+                .map(|(_, permissions)| *permissions)
+        }
+    }
+
+    #[test]
+    fn validates_every_page_touched_by_a_buffer() {
+        let mut table = TestPageTable::new();
+        let rw_nx = UserPagePermissions::new(true, true, false);
+        table.map(0x2000, rw_nx);
+        table.map(0x3000, rw_nx);
+
+        assert!(validate_user_buffer_access(
+            bounds(),
+            0x2FFC,
+            8,
+            UserAccess::Read,
+            &table,
+        )
+        .is_ok());
+        assert!(validate_user_buffer_access(
+            bounds(),
+            0x2FFC,
+            8,
+            UserAccess::Write,
+            &table,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rejects_a_buffer_when_any_touched_page_is_unmapped() {
+        let mut table = TestPageTable::new();
+        table.map(0x2000, UserPagePermissions::new(true, true, false));
+
+        assert_eq!(
+            validate_user_buffer_access(
+                bounds(),
+                0x2FFC,
+                8,
+                UserAccess::Read,
+                &table,
+            ),
+            Err(UserAccessError::UnmappedPage)
+        );
+    }
+
+    #[test]
+    fn rejects_supervisor_only_pages() {
+        let mut table = TestPageTable::new();
+        table.map(0x2000, UserPagePermissions::new(false, true, false));
+
+        assert_eq!(
+            validate_user_buffer_access(
+                bounds(),
+                0x2000,
+                8,
+                UserAccess::Read,
+                &table,
+            ),
+            Err(UserAccessError::NotUserAccessible)
+        );
+    }
+
+    #[test]
+    fn rejects_writes_to_read_only_pages_but_allows_reads() {
+        let mut table = TestPageTable::new();
+        table.map(0x2000, UserPagePermissions::new(true, false, false));
+
+        assert!(validate_user_buffer_access(
+            bounds(),
+            0x2000,
+            8,
+            UserAccess::Read,
+            &table,
+        )
+        .is_ok());
+        assert_eq!(
+            validate_user_buffer_access(
+                bounds(),
+                0x2000,
+                8,
+                UserAccess::Write,
+                &table,
+            ),
+            Err(UserAccessError::NotWritable)
+        );
+    }
+
+    #[test]
+    fn rejects_execution_from_nx_pages() {
+        let mut table = TestPageTable::new();
+        table.map(0x2000, UserPagePermissions::new(true, false, false));
+
+        assert_eq!(
+            validate_user_buffer_access(
+                bounds(),
+                0x2000,
+                8,
+                UserAccess::Execute,
+                &table,
+            ),
+            Err(UserAccessError::NotExecutable)
+        );
+    }
+
+    #[test]
+    fn rejects_writable_executable_pages_even_for_reads() {
+        let mut table = TestPageTable::new();
+        table.map(0x2000, UserPagePermissions::new(true, true, true));
+
+        assert_eq!(
+            validate_user_buffer_access(
+                bounds(),
+                0x2000,
+                8,
+                UserAccess::Read,
+                &table,
+            ),
+            Err(UserAccessError::WritableExecutablePage)
+        );
+    }
+
 }
