@@ -32,6 +32,7 @@ impl NtStatus {
     pub const INVALID_PAGE_PROTECTION: Self = Self(0xC000_0045);
     pub const NOT_FOUND: Self = Self(0xC000_0225);
     pub const NOT_IMPLEMENTED: Self = Self(0xC000_0002);
+    pub const INVALID_SYSTEM_SERVICE: Self = Self(0xC000_001C);
 
     pub const fn from_raw(value: u32) -> Self {
         Self(value)
@@ -1490,6 +1491,404 @@ mod tests {
         assert_eq!(
             address_space.map(accessible_guard),
             Err(NtStatus::INVALID_PAGE_PROTECTION)
+        );
+    }
+}
+
+
+/// Major/minor version of Raster's private kernel syscall ABI (major in high 16 bits).
+pub const RASTER_SYSCALL_ABI_VERSION: u64 = 0x0001_0000;
+/// Required x86 RFLAGS bit that must be set in an interrupt-return frame.
+const RFLAGS_RESERVED_ONE: u64 = 1 << 1;
+
+/// Stable Raster-internal syscall identifiers.
+///
+/// These are not Windows NT syscall numbers. The Rust-native ntdll compatibility
+/// layer will translate supported Nt*/Rtl* requests into this private ABI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+pub enum RasterSyscallNumber {
+    QueryAbiVersion = 0x0001,
+    CloseObject = 0x0002,
+    YieldExecution = 0x0003,
+    ExitCurrentThread = 0x0004,
+    QueryCurrentProcessId = 0x0005,
+}
+
+impl RasterSyscallNumber {
+    pub const fn from_raw(value: u64) -> Option<Self> {
+        match value {
+            0x0001 => Some(Self::QueryAbiVersion),
+            0x0002 => Some(Self::CloseObject),
+            0x0003 => Some(Self::YieldExecution),
+            0x0004 => Some(Self::ExitCurrentThread),
+            0x0005 => Some(Self::QueryCurrentProcessId),
+            _ => None,
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self as u64
+    }
+}
+
+/// Register-independent snapshot used at the boundary between the x86_64
+/// interrupt entry stub and the safe Rust syscall dispatcher.
+///
+/// The future entry stub must capture these values from user registers and
+/// the hardware interrupt frame before calling the dispatcher. It must not
+/// pass user pointers as Rust references.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct RasterSyscallFrame {
+    pub number: u64,
+    /// Internal ABI arguments in order: RDI, RSI, RDX, R10, R8, R9.
+    pub arguments: [u64; 6],
+    pub user_instruction_pointer: u64,
+    pub user_stack_pointer: u64,
+    pub user_flags: u64,
+    pub user_code_selector: u16,
+    pub user_stack_selector: u16,
+}
+
+impl RasterSyscallFrame {
+    pub const fn new(
+        number: u64,
+        arguments: [u64; 6],
+        user_instruction_pointer: u64,
+        user_stack_pointer: u64,
+        user_flags: u64,
+        user_code_selector: u16,
+        user_stack_selector: u16,
+    ) -> Self {
+        Self {
+            number,
+            arguments,
+            user_instruction_pointer,
+            user_stack_pointer,
+            user_flags,
+            user_code_selector,
+            user_stack_selector,
+        }
+    }
+
+    /// Rejects frames that did not originate from a bounded CPL3 context.
+    ///
+    /// The stack pointer may be one-past-the-end because x86 stacks grow down
+    /// and a fresh stack begins at its upper edge. Actual mappings and
+    /// permissions must still be checked before copying user data or return.
+    pub fn validate(&self) -> Result<(), NtStatus> {
+        if self.user_code_selector & 3 != 3 || self.user_stack_selector & 3 != 3 {
+            return Err(NtStatus::ACCESS_DENIED);
+        }
+        if self.user_instruction_pointer < USER_ADDRESS_MIN
+            || self.user_instruction_pointer >= USER_ADDRESS_MAX
+            || self.user_stack_pointer < USER_ADDRESS_MIN
+            || self.user_stack_pointer > USER_ADDRESS_MAX
+        {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        if self.user_flags & RFLAGS_RESERVED_ONE == 0 {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        Ok(())
+    }
+}
+
+/// Result returned by the Raster-internal syscall dispatcher.
+///
+/// The future entry stub places status in RAX and value in RDX after restoring
+/// the user register frame. Windows-compatible NTSTATUS values are preserved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct RasterSyscallReturn {
+    pub status: NtStatus,
+    pub value: u64,
+}
+
+impl RasterSyscallReturn {
+    pub const fn new(status: NtStatus, value: u64) -> Self {
+        Self { status, value }
+    }
+
+    pub const fn failure(status: NtStatus) -> Self {
+        Self { status, value: 0 }
+    }
+}
+
+/// Operations that the kernel object/process layer must provide to Raster.
+///
+/// Defaults deliberately return STATUS_NOT_IMPLEMENTED: registering a syscall
+/// number does not pretend that its underlying kernel service already exists.
+pub trait RasterSyscallServices {
+    fn close_object(&mut self, _handle: NtHandle) -> NtStatus {
+        NtStatus::NOT_IMPLEMENTED
+    }
+
+    fn yield_execution(&mut self) -> NtStatus {
+        NtStatus::NOT_IMPLEMENTED
+    }
+
+    fn exit_current_thread(&mut self, _exit_code: i32) -> NtStatus {
+        NtStatus::NOT_IMPLEMENTED
+    }
+
+    fn query_current_process_id(&mut self) -> Result<u64, NtStatus> {
+        Err(NtStatus::NOT_IMPLEMENTED)
+    }
+}
+
+/// Dispatches one validated Raster-internal syscall.
+///
+/// This is a safe, allocation-free router only. It does not enter ring 3,
+/// capture CPU registers, switch stacks, validate user pointers, or perform
+/// object operations itself; the architecture entry stub and kernel service
+/// implementation must provide those functions.
+pub fn dispatch_raster_syscall<S: RasterSyscallServices>(
+    frame: &RasterSyscallFrame,
+    services: &mut S,
+) -> RasterSyscallReturn {
+    if let Err(status) = frame.validate() {
+        return RasterSyscallReturn::failure(status);
+    }
+
+    let Some(number) = RasterSyscallNumber::from_raw(frame.number) else {
+        return RasterSyscallReturn::failure(NtStatus::INVALID_SYSTEM_SERVICE);
+    };
+
+    match number {
+        RasterSyscallNumber::QueryAbiVersion => {
+            RasterSyscallReturn::new(NtStatus::SUCCESS, RASTER_SYSCALL_ABI_VERSION)
+        }
+        RasterSyscallNumber::CloseObject => {
+            let raw_handle = frame.arguments[0];
+            if raw_handle == 0 {
+                return RasterSyscallReturn::failure(NtStatus::INVALID_HANDLE);
+            }
+            RasterSyscallReturn::new(
+                services.close_object(NtHandle::from_raw(raw_handle)),
+                0,
+            )
+        }
+        RasterSyscallNumber::YieldExecution => {
+            RasterSyscallReturn::new(services.yield_execution(), 0)
+        }
+        RasterSyscallNumber::ExitCurrentThread => {
+            // The private ABI specifies the low 32 bits as a signed exit code.
+            let exit_code = frame.arguments[0] as u32 as i32;
+            RasterSyscallReturn::new(services.exit_current_thread(exit_code), 0)
+        }
+        RasterSyscallNumber::QueryCurrentProcessId => {
+            match services.query_current_process_id() {
+                Ok(process_id) => RasterSyscallReturn::new(NtStatus::SUCCESS, process_id),
+                Err(status) => RasterSyscallReturn::failure(status),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod syscall_abi_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct MockServices {
+        closed_handle: Option<NtHandle>,
+        yielded: bool,
+        exit_code: Option<i32>,
+        process_id: u64,
+        close_status: Option<NtStatus>,
+        yield_status: Option<NtStatus>,
+        exit_status: Option<NtStatus>,
+        process_error: Option<NtStatus>,
+    }
+
+    impl RasterSyscallServices for MockServices {
+        fn close_object(&mut self, handle: NtHandle) -> NtStatus {
+            self.closed_handle = Some(handle);
+            self.close_status.unwrap_or(NtStatus::NOT_IMPLEMENTED)
+        }
+
+        fn yield_execution(&mut self) -> NtStatus {
+            self.yielded = true;
+            self.yield_status.unwrap_or(NtStatus::NOT_IMPLEMENTED)
+        }
+
+        fn exit_current_thread(&mut self, exit_code: i32) -> NtStatus {
+            self.exit_code = Some(exit_code);
+            self.exit_status.unwrap_or(NtStatus::NOT_IMPLEMENTED)
+        }
+
+        fn query_current_process_id(&mut self) -> Result<u64, NtStatus> {
+            match self.process_error {
+                Some(status) => Err(status),
+                None => Ok(self.process_id),
+            }
+        }
+    }
+
+    fn valid_frame(number: u64, arguments: [u64; 6]) -> RasterSyscallFrame {
+        RasterSyscallFrame::new(
+            number,
+            arguments,
+            0x0000_2000_0000_1000,
+            0x0000_2000_0000_3000,
+            RFLAGS_RESERVED_ONE,
+            0x1B,
+            0x23,
+        )
+    }
+
+    #[test]
+    fn reports_the_private_abi_version_without_a_kernel_service() {
+        let mut services = MockServices::default();
+        let result = dispatch_raster_syscall(
+            &valid_frame(RasterSyscallNumber::QueryAbiVersion.raw(), [0; 6]),
+            &mut services,
+        );
+        assert_eq!(
+            result,
+            RasterSyscallReturn::new(NtStatus::SUCCESS, RASTER_SYSCALL_ABI_VERSION)
+        );
+    }
+
+    #[test]
+    fn closes_a_non_null_handle_through_the_kernel_service() {
+        let mut services = MockServices {
+            close_status: Some(NtStatus::SUCCESS),
+            ..MockServices::default()
+        };
+        let raw_handle = 0x0001_0001_u64;
+        let result = dispatch_raster_syscall(
+            &valid_frame(RasterSyscallNumber::CloseObject.raw(), [raw_handle, 0, 0, 0, 0, 0]),
+            &mut services,
+        );
+        assert_eq!(result, RasterSyscallReturn::new(NtStatus::SUCCESS, 0));
+        assert_eq!(services.closed_handle, Some(NtHandle::from_raw(raw_handle)));
+    }
+
+    #[test]
+    fn rejects_null_handles_before_calling_the_service() {
+        let mut services = MockServices::default();
+        let result = dispatch_raster_syscall(
+            &valid_frame(RasterSyscallNumber::CloseObject.raw(), [0; 6]),
+            &mut services,
+        );
+        assert_eq!(
+            result,
+            RasterSyscallReturn::failure(NtStatus::INVALID_HANDLE)
+        );
+        assert_eq!(services.closed_handle, None);
+    }
+
+    #[test]
+    fn dispatches_yield_and_thread_exit_with_signed_low_word() {
+        let mut services = MockServices {
+            yield_status: Some(NtStatus::SUCCESS),
+            exit_status: Some(NtStatus::SUCCESS),
+            ..MockServices::default()
+        };
+        let yielded = dispatch_raster_syscall(
+            &valid_frame(RasterSyscallNumber::YieldExecution.raw(), [0; 6]),
+            &mut services,
+        );
+        assert_eq!(yielded.status, NtStatus::SUCCESS);
+        assert!(services.yielded);
+
+        let exited = dispatch_raster_syscall(
+            &valid_frame(
+                RasterSyscallNumber::ExitCurrentThread.raw(),
+                [u64::from(u32::MAX), 0, 0, 0, 0, 0],
+            ),
+            &mut services,
+        );
+        assert_eq!(exited.status, NtStatus::SUCCESS);
+        assert_eq!(services.exit_code, Some(-1));
+    }
+
+    #[test]
+    fn queries_process_id_and_preserves_service_failure() {
+        let mut services = MockServices {
+            process_id: 0x1234,
+            ..MockServices::default()
+        };
+        let result = dispatch_raster_syscall(
+            &valid_frame(RasterSyscallNumber::QueryCurrentProcessId.raw(), [0; 6]),
+            &mut services,
+        );
+        assert_eq!(result, RasterSyscallReturn::new(NtStatus::SUCCESS, 0x1234));
+
+        services.process_error = Some(NtStatus::ACCESS_DENIED);
+        let denied = dispatch_raster_syscall(
+            &valid_frame(RasterSyscallNumber::QueryCurrentProcessId.raw(), [0; 6]),
+            &mut services,
+        );
+        assert_eq!(denied, RasterSyscallReturn::failure(NtStatus::ACCESS_DENIED));
+    }
+
+    #[test]
+    fn rejects_unknown_syscall_numbers_and_missing_services() {
+        let mut services = MockServices::default();
+        let unknown =
+            dispatch_raster_syscall(&valid_frame(u64::MAX, [0; 6]), &mut services);
+        assert_eq!(
+            unknown,
+            RasterSyscallReturn::failure(NtStatus::INVALID_SYSTEM_SERVICE)
+        );
+
+        let missing_service = dispatch_raster_syscall(
+            &valid_frame(RasterSyscallNumber::YieldExecution.raw(), [0; 6]),
+            &mut services,
+        );
+        assert_eq!(
+            missing_service,
+            RasterSyscallReturn::failure(NtStatus::NOT_IMPLEMENTED)
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_user_frames_before_dispatch() {
+        let mut services = MockServices::default();
+        let invalid_selector = RasterSyscallFrame::new(
+            RasterSyscallNumber::QueryAbiVersion.raw(),
+            [0; 6],
+            0x0000_2000_0000_1000,
+            0x0000_2000_0000_3000,
+            RFLAGS_RESERVED_ONE,
+            0x08,
+            0x10,
+        );
+        assert_eq!(
+            dispatch_raster_syscall(&invalid_selector, &mut services),
+            RasterSyscallReturn::failure(NtStatus::ACCESS_DENIED)
+        );
+
+        let invalid_ip = RasterSyscallFrame::new(
+            RasterSyscallNumber::QueryAbiVersion.raw(),
+            [0; 6],
+            0xFFFF_8000_0000_0000,
+            0x0000_2000_0000_3000,
+            RFLAGS_RESERVED_ONE,
+            0x1B,
+            0x23,
+        );
+        assert_eq!(
+            dispatch_raster_syscall(&invalid_ip, &mut services),
+            RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER)
+        );
+
+        let invalid_flags = RasterSyscallFrame::new(
+            RasterSyscallNumber::QueryAbiVersion.raw(),
+            [0; 6],
+            0x0000_2000_0000_1000,
+            0x0000_2000_0000_3000,
+            0,
+            0x1B,
+            0x23,
+        );
+        assert_eq!(
+            dispatch_raster_syscall(&invalid_flags, &mut services),
+            RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER)
         );
     }
 }
