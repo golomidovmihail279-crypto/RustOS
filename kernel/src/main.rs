@@ -259,6 +259,23 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     gdt::init(double_fault_stack_region.mapped_end())
         .unwrap_or_else(|error| panic!("Could not install double-fault IST: {:?}", error));
+
+    // Reserve a separate stack for the future kernel task/context-switch layer.
+    // It is not switched onto yet; this boot probe verifies mapping, guards, and canary.
+    let kernel_task_stack = match (physical_memory_offset, physical_allocator.as_mut(), kernel_vm.as_mut()) {
+        (Some(offset), Some(allocator), Some(manager)) =>
+            manager.allocate_kernel_stack(offset, allocator, 8).ok(),
+        _ => None,
+    }
+    .unwrap_or_else(|| panic!("Could not allocate guarded kernel task stack"));
+
+    let kernel_task_stack_guards_ready =
+        kernel_task_stack.guards_unmapped(physical_offset);
+    let kernel_task_stack_canary_ready = kernel_task_stack.canary_intact();
+    if !kernel_task_stack_guards_ready || !kernel_task_stack_canary_ready {
+        panic!("Guarded kernel task stack verification failed");
+    }
+
     interrupts::init(keyboard_ready);
 
     let mut uart = serial();
@@ -286,6 +303,14 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             double_fault_guards_ready
         );
         let _ = writeln!(output, "RUSTOS_DOUBLE_FAULT_IST_READY");
+        let _ = writeln!(
+            output,
+            "Kernel task stack: {} bytes, guard pages unmapped: {}, canary: {}",
+            kernel_task_stack.size(),
+            kernel_task_stack_guards_ready,
+            kernel_task_stack_canary_ready
+        );
+        let _ = writeln!(output, "RUSTOS_KERNEL_STACK_READY");
         let _ = writeln!(output, "Architecture: x86_64");
         let _ = writeln!(output, "Boot path: Legacy BIOS");
         let _ = writeln!(

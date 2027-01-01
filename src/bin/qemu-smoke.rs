@@ -13,6 +13,7 @@ const PAGING_MARKER: &str = "RUSTOS_PAGING_READY";
 const KERNEL_VM_MARKER: &str = "RUSTOS_KERNEL_VM_READY";
 const SECURITY_MARKER: &str = "RUSTOS_SECURITY_READY";
 const DOUBLE_FAULT_IST_MARKER: &str = "RUSTOS_DOUBLE_FAULT_IST_READY";
+const KERNEL_STACK_MARKER: &str = "RUSTOS_KERNEL_STACK_READY";
 const TIMER_MARKER: &str = "RUSTOS_TIMER_READY";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -72,6 +73,8 @@ fn main() -> ExitCode {
     let mut required_cpu_protections_ready = false;
     let mut double_fault_ist_marker_seen = false;
     let mut double_fault_ist_configuration_ready = false;
+    let mut kernel_stack_marker_seen = false;
+    let mut kernel_stack_configuration_ready = false;
     let mut timer_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
@@ -116,6 +119,15 @@ fn main() -> ExitCode {
                         line.contains("16384 bytes, slot 0")
                             && line.contains("guard pages unmapped: true");
                 }
+                if line.contains(KERNEL_STACK_MARKER) {
+                    kernel_stack_marker_seen = true;
+                }
+                if line.contains("Kernel task stack:") {
+                    kernel_stack_configuration_ready =
+                        line.contains("32768 bytes")
+                            && line.contains("guard pages unmapped: true")
+                            && line.contains("canary: true");
+                }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
                     break;
@@ -153,13 +165,15 @@ fn main() -> ExitCode {
         && required_cpu_protections_ready
         && double_fault_ist_marker_seen
         && double_fault_ist_configuration_ready
+        && kernel_stack_marker_seen
+        && kernel_stack_configuration_ready
         && timer_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU memory protections, guarded double-fault IST, and PIT interrupt test: PASSED");
+        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU memory protections, guarded double-fault IST, canary-protected kernel task stack, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, timer IRQ: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, timer IRQ: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -172,6 +186,8 @@ fn main() -> ExitCode {
             required_cpu_protections_ready,
             double_fault_ist_marker_seen,
             double_fault_ist_configuration_ready,
+            kernel_stack_marker_seen,
+            kernel_stack_configuration_ready,
             timer_ready
         );
         ExitCode::FAILURE

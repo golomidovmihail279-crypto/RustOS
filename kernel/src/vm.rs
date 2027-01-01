@@ -6,7 +6,8 @@ use rustos_vm_core::{
 use crate::paging::{self, PagingError};
 
 const KERNEL_VM_START: u64 = 0x0000_5000_0000_0000;
-const KERNEL_VM_END: u64 = 0x0000_5000_0001_0000;
+const KERNEL_VM_END: u64 = 0x0000_5000_0004_0000;
+const STACK_CANARY_SEED: u64 = 0x5255_5354_4F53_4341;
 
 /// Errors from the kernel's first page-table-backed VM manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +17,43 @@ pub enum VmError {
     UserMappingUnsupported,
     GuardPageWasMapped,
     MemoryVerificationFailed,
+    InvalidStackSize,
+    StackCanaryCorrupted,
+}
+
+
+/// A kernel-owned writable/NX stack region with one unmapped guard page at
+/// each end and a canary at its lowest mapped address.
+///
+/// This object describes a reservation; it does not switch RSP or attach the
+/// stack to a running task. The scheduler/context-switch layer must verify the
+/// canary before and after a task runs and must never release a live stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelStack {
+    region: Region,
+    top: u64,
+    canary: u64,
+}
+
+impl KernelStack {
+    pub const fn base(&self) -> u64 { self.region.start() }
+    pub const fn top(&self) -> u64 { self.top }
+    pub const fn size(&self) -> u64 { self.region.mapped_len() }
+    pub const fn region_id(&self) -> u64 { self.region.id() }
+
+    /// Checks the stack's sentinel without modifying it.
+    pub fn canary_intact(&self) -> bool {
+        // SAFETY: the stack region remains mapped while this handle is live.
+        unsafe { (self.base() as *const u64).read_volatile() == self.canary }
+    }
+
+    /// Confirms both guard pages remain absent from the active page tables.
+    pub fn guards_unmapped(&self, physical_memory_offset: u64) -> bool {
+        let before = self.region.reservation_range().start();
+        let after = self.region.mapped_end();
+        !paging::is_mapped(physical_memory_offset, before)
+            && !paging::is_mapped(physical_memory_offset, after)
+    }
 }
 
 /// Kernel-only virtual-memory manager backed by the active boot page table.
@@ -97,6 +135,95 @@ impl<const MAX_REGIONS: usize> KernelVm<MAX_REGIONS> {
         self.address_space
             .release(region_id)
             .map_err(VmError::Metadata)
+    }
+
+
+    /// Allocates a future kernel task stack with guard pages, zeroed contents,
+    /// and a low-address canary. The stack is supervisor-only and non-executable.
+    ///
+    /// The requested number of mapped 4-KiB data pages has one extra page on
+    /// either side reserved in metadata but deliberately left unmapped.
+    pub fn allocate_kernel_stack(
+        &mut self,
+        physical_memory_offset: u64,
+        frame_allocator: &mut FrameAllocator<'_>,
+        pages: u64,
+    ) -> Result<KernelStack, VmError> {
+        if pages == 0 || pages > rustos_memory_core::MAX_RECYCLED_FRAMES as u64 {
+            return Err(VmError::InvalidStackSize);
+        }
+
+        let region = self.allocate_kernel_region(
+            physical_memory_offset,
+            frame_allocator,
+            pages,
+            PagePermissions::KERNEL_READ_WRITE,
+            1,
+            1,
+        )?;
+        let stack_size = usize::try_from(region.mapped_len())
+            .map_err(|_| VmError::InvalidStackSize)?;
+        if stack_size < core::mem::size_of::<u64>() {
+            let _ = self.release_kernel_region(
+                physical_memory_offset,
+                frame_allocator,
+                region.id(),
+            );
+            return Err(VmError::InvalidStackSize);
+        }
+
+        let stack = KernelStack {
+            region,
+            top: region.mapped_end(),
+            canary: STACK_CANARY_SEED ^ region.start() ^ region.id(),
+        };
+
+        if !stack.guards_unmapped(physical_memory_offset) {
+            let _ = self.release_kernel_region(
+                physical_memory_offset,
+                frame_allocator,
+                region.id(),
+            );
+            return Err(VmError::GuardPageWasMapped);
+        }
+
+        // SAFETY: the region was just mapped writable and is exclusively owned.
+        // The first word is reserved for the canary at the base of this
+        // downward-growing stack.
+        unsafe {
+            core::ptr::write_bytes(region.start() as *mut u8, 0, stack_size);
+            (region.start() as *mut u64).write_volatile(stack.canary);
+        }
+
+        if !stack.canary_intact() {
+            let _ = self.release_kernel_region(
+                physical_memory_offset,
+                frame_allocator,
+                region.id(),
+            );
+            return Err(VmError::StackCanaryCorrupted);
+        }
+
+        Ok(stack)
+    }
+
+    /// Releases an inactive stack only when its canary is still intact.
+    pub fn release_kernel_stack(
+        &mut self,
+        physical_memory_offset: u64,
+        frame_allocator: &mut FrameAllocator<'_>,
+        stack: KernelStack,
+    ) -> Result<(), VmError> {
+        if !stack.canary_intact() {
+            return Err(VmError::StackCanaryCorrupted);
+        }
+
+        self.release_kernel_region(
+            physical_memory_offset,
+            frame_allocator,
+            stack.region_id(),
+        )?;
+        Ok(())
     }
 
     /// Boots a two-page kernel VM region between two unmapped guard pages.
