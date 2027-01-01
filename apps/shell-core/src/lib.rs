@@ -8,6 +8,7 @@ pub enum Command {
     Info,
     Cpu,
     Memory,
+    Devices,
     Clear,
     Version,
     Unknown,
@@ -95,6 +96,10 @@ impl<const CAPACITY: usize> LineBuffer<CAPACITY> {
             || equals_ascii_case_insensitive(input, b"mem")
         {
             Command::Memory
+        } else if equals_ascii_case_insensitive(input, b"devices")
+            || equals_ascii_case_insensitive(input, b"pci")
+        {
+            Command::Devices
         } else if equals_ascii_case_insensitive(input, b"clear") {
             Command::Clear
         } else if equals_ascii_case_insensitive(input, b"version") {
@@ -207,6 +212,8 @@ mod tests {
             ("info", Command::Info),
             ("cpu", Command::Cpu),
             ("memory", Command::Memory),
+            ("devices", Command::Devices),
+            ("pci", Command::Devices),
             ("clear", Command::Clear),
             ("version", Command::Version),
             ("something", Command::Unknown),
