@@ -239,15 +239,11 @@ impl<'a> TextConsole<'a> {
     }
 
     fn backspace(&mut self) {
+        // Do not cross an explicit or wrapped line boundary.
         if self.cursor_x == 0 {
-            if self.cursor_y == 0 {
-                return;
-            }
-            self.cursor_y -= 1;
-            self.cursor_x = self.columns.saturating_sub(1);
-        } else {
-            self.cursor_x -= 1;
+            return;
         }
+        self.cursor_x -= 1;
 
         let x = self.cursor_x * 6 * self.scale;
         let y = self.cursor_y * 8 * self.scale;
@@ -276,7 +272,16 @@ impl<'a> TextConsole<'a> {
 
         if shift_bytes < active_bytes {
             self.buffer.copy_within(shift_bytes..active_bytes, 0);
-            self.buffer[active_bytes - shift_bytes..active_bytes].fill(0);
+            let last_row_y = self.rows.saturating_sub(1) * 8 * self.scale;
+            draw_rect(
+                self.buffer,
+                self.info,
+                0,
+                last_row_y,
+                self.info.width,
+                8 * self.scale,
+                (8, 14, 25),
+            );
         }
 
         self.cursor_y = self.rows.saturating_sub(1);
