@@ -354,6 +354,27 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         panic!("Private user page read/write probe failed");
     }
 
+    let user_probe_buffer_valid = isolated_address_space
+        .validate_user_buffer(paging::USER_PROBE_VIRTUAL_ADDRESS, 8)
+        .is_ok();
+    let user_null_pointer_rejected = isolated_address_space
+        .validate_user_buffer(0, 8)
+        .is_err();
+    let user_overflow_rejected = isolated_address_space
+        .validate_user_buffer(u64::MAX - 3, 8)
+        .is_err();
+    let user_kernel_address_rejected = isolated_address_space
+        .validate_user_buffer(0x0000_5000_0000_0000, 8)
+        .is_err();
+
+    if !user_probe_buffer_valid
+        || !user_null_pointer_rejected
+        || !user_overflow_rejected
+        || !user_kernel_address_rejected
+    {
+        panic!("User buffer validation probe failed");
+    }
+
     if let Some(allocator) = physical_allocator.as_mut() {
         isolated_address_space
             .unmap_user_probe_page(physical_offset, allocator)
@@ -411,6 +432,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             user_mapping_isolated
         );
         let _ = writeln!(output, "RUSTOS_ADDRESS_SPACE_READY");
+        let _ = writeln!(
+            output,
+            "User buffer validation: probe accepted: {}, null rejected: {}, overflow rejected: {}, kernel address rejected: {}",
+            user_probe_buffer_valid,
+            user_null_pointer_rejected,
+            user_overflow_rejected,
+            user_kernel_address_rejected
+        );
+        let _ = writeln!(output, "RUSTOS_USER_RANGE_READY");
         let _ = writeln!(output, "Architecture: x86_64");
         let _ = writeln!(output, "Boot path: Legacy BIOS");
         let _ = writeln!(

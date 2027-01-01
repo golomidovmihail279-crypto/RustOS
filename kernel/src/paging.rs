@@ -9,6 +9,7 @@ use x86_64::structures::paging::{
     PageTableFlags, PhysFrame, Size4KiB, Translate,
 };
 use x86_64::{PhysAddr, VirtAddr};
+use rustos_user_access_core::{UserAddressSpaceBounds, UserRange, UserRangeError};
 
 const PROBE_VIRTUAL_ADDRESS: u64 = 0x0000_4000_0000_0000;
 const PROBE_VALUE: u64 = 0x5255_5354_4F53_5047;
@@ -40,6 +41,7 @@ pub enum PagingError {
     UserProbeMappingFailed,
     UserProbeUnmappingFailed,
     AddressSpaceKernelMappingMissing,
+    InvalidUserAddressRange,
 }
 
 /// Adapts the validated RustOS physical-frame source to x86_64's mapper API.
@@ -174,6 +176,7 @@ pub fn initialize(
 /// reservations. User space occupies a different lower-half PML4 slot.
 pub struct ProcessAddressSpace {
     root_frame: PhysFrame<Size4KiB>,
+    user_bounds: UserAddressSpaceBounds,
     kernel_stack_address: u64,
     kernel_code_address: u64,
     kernel_heap_address: u64,
@@ -215,6 +218,16 @@ impl ProcessAddressSpace {
 
     pub const fn user_probe_address(&self) -> u64 {
         USER_PROBE_VIRTUAL_ADDRESS
+    }
+
+    /// Validates an untrusted user buffer against this process's virtual bounds.
+    /// This does not dereference the address or prove that its pages are mapped.
+    pub fn validate_user_buffer(
+        &self,
+        address: u64,
+        length: u64,
+    ) -> Result<UserRange, UserRangeError> {
+        self.user_bounds.validate_buffer(address, length)
     }
 
     /// Checks that the new root retains the current kernel code, stack, and heap.
@@ -261,6 +274,8 @@ impl ProcessAddressSpace {
         physical_memory_offset: u64,
         frame_allocator: &mut RustOsFrameAllocator<'_>,
     ) -> Result<(), PagingError> {
+        self.validate_user_buffer(USER_PROBE_VIRTUAL_ADDRESS, PAGE_SIZE)
+            .map_err(|_| PagingError::InvalidUserAddressRange)?;
         let mut mapper = self.mapper(physical_memory_offset);
         let page = Page::<Size4KiB>::containing_address(
             VirtAddr::new(USER_PROBE_VIRTUAL_ADDRESS),
@@ -374,6 +389,12 @@ pub fn create_process_address_space(
     frame_allocator: &mut RustOsFrameAllocator<'_>,
     kernel_heap_address: u64,
 ) -> Result<ProcessAddressSpace, PagingError> {
+    let user_bounds = UserAddressSpaceBounds::new(
+        rustos_user_access_core::MIN_USER_ADDRESS,
+        rustos_user_access_core::MAX_USER_ADDRESS_EXCLUSIVE,
+    )
+    .map_err(|_| PagingError::InvalidUserAddressRange)?;
+
     let root = frame_allocator
         .allocate()
         .ok_or(PagingError::AddressSpaceRootAllocationFailed)?;
@@ -455,6 +476,7 @@ pub fn create_process_address_space(
 
     Ok(ProcessAddressSpace {
         root_frame,
+        user_bounds,
         kernel_stack_address: stack_pointer,
         kernel_code_address,
         kernel_heap_address,

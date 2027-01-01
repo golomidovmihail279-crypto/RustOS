@@ -29,7 +29,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Add live stack-canary checks on context switches and guarded user stacks
 - [ ] Enforce W^X across every kernel and user mapping through one page-permission API
 - [x] Create a separate PML4 root with supervisor-only shared kernel mappings and a private lower-half user mapping; verify CR3 switching, kernel PML4 permissions, and restoration in QEMU
-- [ ] Add ring-3 entry, per-process address-space ownership, SMEP/SMAP-aware user-copy routines, and strict syscall validation
+- [x] Add a no_std user-buffer range validator with process bounds, null/zero-length rejection, overflow checks, and kernel-range exclusion
+- [ ] Add ring-3 entry, per-process address-space ownership, page-by-page permission checks, SMEP/SMAP-aware user-copy routines, and strict syscall validation
 - [ ] Audit every unsafe block and low-level CPU instruction; document its invariants
 - [ ] Add fuzzing for parsers, filesystem metadata, image loader, and system-call input
 - [ ] Add signed boot/update manifests and rollback protection where the boot platform permits
