@@ -474,6 +474,8 @@ pub enum MemoryRegionKind {
     Stack,
     Heap,
     Shared,
+    ProcessEnvironment,
+    ThreadEnvironment,
     Guard,
 }
 
@@ -613,6 +615,312 @@ impl<const N: usize> AddressSpace<N> {
 }
 
 impl<const N: usize> Default for AddressSpace<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+
+/// Stable identifier for one Windows thread inside the Raster process host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct ThreadId(u64);
+
+impl ThreadId {
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// State of a Raster-managed Windows thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadState {
+    Created,
+    Ready,
+    Running,
+    Blocked,
+    Suspended,
+    Terminated(i32),
+    Failed(NtStatus),
+}
+
+impl ThreadState {
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Terminated(_) | Self::Failed(_))
+    }
+}
+
+/// Validated user-mode bootstrap metadata for a Windows thread.
+///
+/// This is a description for a future architecture-specific context builder.
+/// It does not contain saved CPU registers and does not switch stacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadBootstrap {
+    pub process_id: u64,
+    pub thread_id: ThreadId,
+    pub start_address: u64,
+    pub argument: u64,
+    pub stack_base: u64,
+    pub stack_size: u64,
+    pub stack_top: u64,
+    pub teb_address: u64,
+}
+
+/// Metadata for one Raster NT thread.
+///
+/// The scheduler must later attach an architecture-specific saved context and
+/// a kernel-owned stack before this descriptor can represent an executable task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadControlBlock {
+    bootstrap: ThreadBootstrap,
+    state: ThreadState,
+}
+
+impl ThreadControlBlock {
+    pub const fn id(&self) -> ThreadId {
+        self.bootstrap.thread_id
+    }
+
+    pub const fn process_id(&self) -> u64 {
+        self.bootstrap.process_id
+    }
+
+    pub const fn bootstrap(&self) -> ThreadBootstrap {
+        self.bootstrap
+    }
+
+    pub const fn state(&self) -> ThreadState {
+        self.state
+    }
+
+    pub fn dispatch(&mut self) -> Result<(), NtStatus> {
+        self.require_state(ThreadState::Ready)?;
+        self.state = ThreadState::Running;
+        Ok(())
+    }
+
+    pub fn yield_to_ready(&mut self) -> Result<(), NtStatus> {
+        self.require_state(ThreadState::Running)?;
+        self.state = ThreadState::Ready;
+        Ok(())
+    }
+
+    pub fn block(&mut self) -> Result<(), NtStatus> {
+        self.require_state(ThreadState::Running)?;
+        self.state = ThreadState::Blocked;
+        Ok(())
+    }
+
+    pub fn wake(&mut self) -> Result<(), NtStatus> {
+        self.require_state(ThreadState::Blocked)?;
+        self.state = ThreadState::Ready;
+        Ok(())
+    }
+
+    pub fn suspend(&mut self) -> Result<(), NtStatus> {
+        match self.state {
+            ThreadState::Ready | ThreadState::Running | ThreadState::Blocked => {
+                self.state = ThreadState::Suspended;
+                Ok(())
+            }
+            _ => Err(self.invalid_transition_status()),
+        }
+    }
+
+    pub fn resume(&mut self) -> Result<(), NtStatus> {
+        self.require_state(ThreadState::Suspended)?;
+        self.state = ThreadState::Ready;
+        Ok(())
+    }
+
+    pub fn terminate(&mut self, exit_code: i32) -> Result<(), NtStatus> {
+        if self.state.is_terminal() {
+            return Err(NtStatus::PROCESS_IS_TERMINATING);
+        }
+        self.state = ThreadState::Terminated(exit_code);
+        Ok(())
+    }
+
+    pub fn fail(&mut self, status: NtStatus) -> Result<(), NtStatus> {
+        if self.state.is_terminal() {
+            return Err(NtStatus::PROCESS_IS_TERMINATING);
+        }
+        if status.is_success() {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        self.state = ThreadState::Failed(status);
+        Ok(())
+    }
+
+    fn require_state(&self, expected: ThreadState) -> Result<(), NtStatus> {
+        if self.state == expected {
+            Ok(())
+        } else {
+            Err(self.invalid_transition_status())
+        }
+    }
+
+    fn invalid_transition_status(&self) -> NtStatus {
+        if self.state.is_terminal() {
+            NtStatus::PROCESS_IS_TERMINATING
+        } else {
+            NtStatus::INVALID_DEVICE_STATE
+        }
+    }
+}
+
+/// Fixed-capacity thread registry with monotonically allocated thread IDs.
+///
+/// It validates that the process is active and that the start routine, user
+/// stack, and TEB address are covered by suitable regions in the process map.
+pub struct ThreadTable<const N: usize> {
+    threads: [Option<ThreadControlBlock>; N],
+    next_id: u64,
+}
+
+impl<const N: usize> ThreadTable<N> {
+    pub const fn new() -> Self {
+        Self {
+            threads: [None; N],
+            next_id: 1,
+        }
+    }
+
+    pub fn spawn(
+        &mut self,
+        process: &ProcessControlBlock,
+        start_address: u64,
+        argument: u64,
+        stack_base: u64,
+        teb_address: u64,
+        address_space: &AddressSpace<N>,
+    ) -> Result<ThreadId, NtStatus> {
+        if process.state().is_terminal() {
+            return Err(NtStatus::PROCESS_IS_TERMINATING);
+        }
+        if !matches!(process.state(), ProcessState::Ready | ProcessState::Running) {
+            return Err(NtStatus::INVALID_DEVICE_STATE);
+        }
+        if start_address < USER_ADDRESS_MIN
+            || start_address >= USER_ADDRESS_MAX
+            || !address_space.permits(start_address, MemoryAccess::Execute)
+        {
+            return Err(NtStatus::ACCESS_DENIED);
+        }
+
+        let stack = address_space
+            .region_at(stack_base)
+            .ok_or(NtStatus::INVALID_PARAMETER)?;
+        let stack_end = stack.end().ok_or(NtStatus::INVALID_PARAMETER)?;
+        if stack.kind != MemoryRegionKind::Stack
+            || stack.base != stack_base
+            || stack.size < PAGE_SIZE * 2
+            || !stack.protection.contains(MemoryProtection::READ_WRITE)
+            || stack.protection.contains(MemoryProtection::EXECUTE)
+            || !address_space.permits(stack_end - 1, MemoryAccess::Write)
+        {
+            return Err(NtStatus::INVALID_PAGE_PROTECTION);
+        }
+
+        let teb = address_space
+            .region_at(teb_address)
+            .ok_or(NtStatus::INVALID_PARAMETER)?;
+        if teb.kind != MemoryRegionKind::ThreadEnvironment
+            || !teb.protection.contains(MemoryProtection::READ_WRITE)
+            || teb.protection.contains(MemoryProtection::EXECUTE)
+            || !address_space.permits(teb_address, MemoryAccess::Write)
+        {
+            return Err(NtStatus::INVALID_PAGE_PROTECTION);
+        }
+
+        let Some(slot) = self.threads.iter_mut().find(|entry| entry.is_none()) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or(NtStatus::INSUFFICIENT_RESOURCES)?;
+        let thread_id = ThreadId(self.next_id);
+
+        *slot = Some(ThreadControlBlock {
+            bootstrap: ThreadBootstrap {
+                process_id: process.process_id(),
+                thread_id,
+                start_address,
+                argument,
+                stack_base: stack.base,
+                stack_size: stack.size,
+                stack_top: stack_end & !0xF,
+                teb_address,
+            },
+            state: ThreadState::Ready,
+        });
+        self.next_id = next_id;
+        Ok(thread_id)
+    }
+
+    pub fn get(&self, id: ThreadId) -> Option<&ThreadControlBlock> {
+        self.threads
+            .iter()
+            .flatten()
+            .find(|thread| thread.id() == id)
+    }
+
+    pub fn get_mut(&mut self, id: ThreadId) -> Option<&mut ThreadControlBlock> {
+        self.threads
+            .iter_mut()
+            .flatten()
+            .find(|thread| thread.id() == id)
+    }
+
+    /// Terminates all non-terminal threads belonging to one process.
+    pub fn terminate_process(&mut self, process_id: u64, exit_code: i32) -> usize {
+        let mut terminated = 0;
+        for thread in self.threads.iter_mut().flatten() {
+            if thread.process_id() == process_id && !thread.state().is_terminal() {
+                thread.state = ThreadState::Terminated(exit_code);
+                terminated += 1;
+            }
+        }
+        terminated
+    }
+
+    /// Removes a terminal thread descriptor; its identifier is never reused.
+    pub fn reap(&mut self, id: ThreadId) -> Result<ThreadControlBlock, NtStatus> {
+        let Some(slot) = self
+            .threads
+            .iter_mut()
+            .find(|entry| entry.is_some_and(|thread| thread.id() == id))
+        else {
+            return Err(NtStatus::NOT_FOUND);
+        };
+        let thread = slot.as_ref().ok_or(NtStatus::NOT_FOUND)?;
+        if !thread.state().is_terminal() {
+            return Err(NtStatus::INVALID_DEVICE_STATE);
+        }
+        slot.take().ok_or(NtStatus::NOT_FOUND)
+    }
+
+    pub fn live_count(&self, process_id: u64) -> usize {
+        self.threads
+            .iter()
+            .flatten()
+            .filter(|thread| {
+                thread.process_id() == process_id && !thread.state().is_terminal()
+            })
+            .count()
+    }
+
+    pub fn len(&self) -> usize {
+        self.threads.iter().filter(|thread| thread.is_some()).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<const N: usize> Default for ThreadTable<N> {
     fn default() -> Self {
         Self::new()
     }
