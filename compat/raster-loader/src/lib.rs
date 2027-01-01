@@ -177,6 +177,315 @@ pub fn map_pe32_plus(
     })
 }
 
+
+/// Maximum number of PE modules tracked by the early export resolver.
+pub const MAX_RESOLVER_MODULES: usize = 128;
+/// Maximum exports copied into the resolver for one module.
+pub const MAX_RESOLVER_EXPORTS_PER_MODULE: usize = 16_384;
+/// Maximum number of forwarded-export hops accepted for one lookup.
+pub const MAX_FORWARDER_DEPTH: u8 = 16;
+
+/// A symbol requested from an exported PE module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportLookup<'a> {
+    Name(&'a [u8]),
+    Ordinal(u32),
+}
+
+/// The final address found after following any forwarded exports.
+///
+/// The address is a virtual address derived from the caller-supplied module
+/// load base. The caller must ensure that the corresponding image is actually
+/// mapped at that base before using the address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedExport<'a> {
+    pub module_name: &'a [u8],
+    pub address: u64,
+    pub ordinal: u32,
+    pub forwarder_count: u8,
+}
+
+/// Failures from module registration and forwarded-export resolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportResolveError {
+    Pe(PeError),
+    UnsupportedArchitecture,
+    InvalidModuleName,
+    InvalidModuleImage,
+    InvalidLoadBase,
+    AddressOverflow,
+    ModuleLimitExceeded,
+    ExportLimitExceeded,
+    DuplicateModule,
+    ModuleOverlap,
+    ModuleNotFound,
+    ExportNotFound,
+    InvalidForwarder,
+    ForwarderDepthExceeded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CatalogExportTarget {
+    Address(u32),
+    Forwarder(Vec<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CatalogExport {
+    ordinal: u32,
+    name: Option<Vec<u8>>,
+    target: CatalogExportTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CatalogModule {
+    name: Vec<u8>,
+    load_base: u64,
+    image_size: u32,
+    exports: Vec<CatalogExport>,
+}
+
+/// Metadata for x86_64 PE modules and their exported symbols.
+///
+/// Registration records the module's image name, reserved load base, image
+/// size, and a bounded copy of its export table. It does not map an image,
+/// write an import address table, or execute a module.
+#[derive(Default)]
+pub struct ModuleCatalog {
+    modules: Vec<CatalogModule>,
+}
+
+impl ModuleCatalog {
+    pub const fn new() -> Self {
+        Self {
+            modules: Vec::new(),
+        }
+    }
+
+    /// Registers an x86_64 PE module that the caller has loaded or reserved.
+    ///
+    /// Module names are normalized to ASCII lowercase and gain a .dll
+    /// suffix when no extension is supplied. Names containing path separators
+    /// or non-ASCII bytes are rejected.
+    pub fn register_module(
+        &mut self,
+        module_name: &[u8],
+        file: &[u8],
+        load_base: u64,
+    ) -> Result<(), ExportResolveError> {
+        if self.modules.len() >= MAX_RESOLVER_MODULES {
+            return Err(ExportResolveError::ModuleLimitExceeded);
+        }
+
+        let canonical_name = canonical_module_name(module_name)?;
+        if self.modules.iter().any(|module| module.name == canonical_name) {
+            return Err(ExportResolveError::DuplicateModule);
+        }
+
+        let image = parse_pe(file).map_err(ExportResolveError::Pe)?;
+        if image.architecture != PeArchitecture::X86_64 {
+            return Err(ExportResolveError::UnsupportedArchitecture);
+        }
+        validate_sections(&image).map_err(|_| ExportResolveError::InvalidModuleImage)?;
+
+        if load_base % WINDOWS_ALLOCATION_GRANULARITY != 0
+            || image.section_alignment == 0
+            || load_base % u64::from(image.section_alignment) != 0
+        {
+            return Err(ExportResolveError::InvalidLoadBase);
+        }
+
+        let image_end = load_base
+            .checked_add(u64::from(image.size_of_image))
+            .ok_or(ExportResolveError::AddressOverflow)?;
+        if load_base >= MAX_USER_ADDRESS || image_end > MAX_USER_ADDRESS {
+            return Err(ExportResolveError::InvalidLoadBase);
+        }
+
+        for module in &self.modules {
+            let other_end = module
+                .load_base
+                .checked_add(u64::from(module.image_size))
+                .ok_or(ExportResolveError::AddressOverflow)?;
+            if load_base < other_end && module.load_base < image_end {
+                return Err(ExportResolveError::ModuleOverlap);
+            }
+        }
+
+        let parsed_exports = image
+            .export_symbols(file)
+            .map_err(ExportResolveError::Pe)?;
+        if parsed_exports.len() > MAX_RESOLVER_EXPORTS_PER_MODULE {
+            return Err(ExportResolveError::ExportLimitExceeded);
+        }
+
+        let mut exports = Vec::with_capacity(parsed_exports.len());
+        for export in parsed_exports {
+            let target = match export.target {
+                PeExportTarget::Address(rva) => {
+                    if rva >= image.size_of_image {
+                        return Err(ExportResolveError::InvalidModuleImage);
+                    }
+                    CatalogExportTarget::Address(rva)
+                }
+                PeExportTarget::Forwarder(name) => {
+                    CatalogExportTarget::Forwarder(name.to_vec())
+                }
+            };
+            exports.push(CatalogExport {
+                ordinal: export.ordinal,
+                name: export.name.map(|name| name.to_vec()),
+                target,
+            });
+        }
+
+        self.modules.push(CatalogModule {
+            name: canonical_name,
+            load_base,
+            image_size: image.size_of_image,
+            exports,
+        });
+        Ok(())
+    }
+
+    /// Resolves an export by exact, case-sensitive name or by ordinal.
+    ///
+    /// Forwarder strings such as KERNELBASE.Sleep and KERNELBASE.dll.Sleep
+    /// are followed recursively, with a strict depth limit so malformed cycles
+    /// cannot cause unbounded recursion.
+    pub fn resolve(
+        &self,
+        module_name: &[u8],
+        lookup: ExportLookup<'_>,
+    ) -> Result<ResolvedExport<'_>, ExportResolveError> {
+        self.resolve_inner(module_name, lookup, 0)
+    }
+
+    pub fn module_count(&self) -> usize {
+        self.modules.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.modules.is_empty()
+    }
+
+    fn resolve_inner(
+        &self,
+        module_name: &[u8],
+        lookup: ExportLookup<'_>,
+        depth: u8,
+    ) -> Result<ResolvedExport<'_>, ExportResolveError> {
+        if depth > MAX_FORWARDER_DEPTH {
+            return Err(ExportResolveError::ForwarderDepthExceeded);
+        }
+
+        let canonical_name = canonical_module_name(module_name)?;
+        let module = self
+            .modules
+            .iter()
+            .find(|module| module.name == canonical_name)
+            .ok_or(ExportResolveError::ModuleNotFound)?;
+
+        let export = module
+            .exports
+            .iter()
+            .find(|export| match lookup {
+                ExportLookup::Name(name) => export.name.as_deref() == Some(name),
+                ExportLookup::Ordinal(ordinal) => export.ordinal == ordinal,
+            })
+            .ok_or(ExportResolveError::ExportNotFound)?;
+
+        match &export.target {
+            CatalogExportTarget::Address(rva) => {
+                let address = module
+                    .load_base
+                    .checked_add(u64::from(*rva))
+                    .ok_or(ExportResolveError::AddressOverflow)?;
+                if address >= MAX_USER_ADDRESS
+                    || u64::from(*rva) >= u64::from(module.image_size)
+                {
+                    return Err(ExportResolveError::InvalidModuleImage);
+                }
+                Ok(ResolvedExport {
+                    module_name: &module.name,
+                    address,
+                    ordinal: export.ordinal,
+                    forwarder_count: depth,
+                })
+            }
+            CatalogExportTarget::Forwarder(forwarder) => {
+                let (next_module, next_lookup) = parse_forwarder(forwarder)?;
+                self.resolve_inner(&next_module, next_lookup, depth + 1)
+            }
+        }
+    }
+}
+
+fn canonical_module_name(name: &[u8]) -> Result<Vec<u8>, ExportResolveError> {
+    if name.is_empty()
+        || name.len() > 260
+        || name.iter().any(|byte| {
+            !byte.is_ascii()
+                || !byte.is_ascii_graphic()
+                || matches!(*byte, b'/' | b'\\' | b':')
+        })
+    {
+        return Err(ExportResolveError::InvalidModuleName);
+    }
+
+    let mut canonical = Vec::with_capacity(name.len() + 4);
+    canonical.extend(name.iter().map(u8::to_ascii_lowercase));
+    if !canonical.contains(&b'.') {
+        canonical.extend_from_slice(b".dll");
+    }
+    if canonical.len() > 260 {
+        return Err(ExportResolveError::InvalidModuleName);
+    }
+    Ok(canonical)
+}
+
+fn parse_forwarder(
+    forwarder: &[u8],
+) -> Result<(Vec<u8>, ExportLookup<'_>), ExportResolveError> {
+    let split = forwarder
+        .windows(5)
+        .position(|window| window.eq_ignore_ascii_case(b".dll."))
+        .map(|index| index + 4)
+        .or_else(|| forwarder.iter().position(|byte| *byte == b'.'))
+        .ok_or(ExportResolveError::InvalidForwarder)?;
+
+    let module_name = forwarder
+        .get(..split)
+        .ok_or(ExportResolveError::InvalidForwarder)?;
+    let target = forwarder
+        .get(split + 1..)
+        .filter(|target| !target.is_empty())
+        .ok_or(ExportResolveError::InvalidForwarder)?;
+    let module_name = canonical_module_name(module_name)?;
+
+    let lookup = if let Some(digits) = target.strip_prefix(b"#") {
+        if digits.is_empty() {
+            return Err(ExportResolveError::InvalidForwarder);
+        }
+        let mut ordinal = 0_u32;
+        for digit in digits {
+            if !digit.is_ascii_digit() {
+                return Err(ExportResolveError::InvalidForwarder);
+            }
+            ordinal = ordinal
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(u32::from(*digit - b'0')))
+                .ok_or(ExportResolveError::InvalidForwarder)?;
+        }
+        ExportLookup::Ordinal(ordinal)
+    } else {
+        ExportLookup::Name(target)
+    };
+
+    Ok((module_name, lookup))
+}
+
+
 fn validate_sections(image: &PeImage) -> Result<(), LoaderError> {
     let headers_end = u64::from(image.size_of_headers);
     let image_size = u64::from(image.size_of_image);
