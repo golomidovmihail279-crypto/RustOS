@@ -128,7 +128,7 @@ RustOS is an experimental operating system with all first-party system and appli
 
 ## Milestone 7 — Raster Windows compatibility
 
-Raster is a planned Rust-native Windows user-mode compatibility runtime. It is not implemented yet and does not reuse Proton/Wine or a Linux kernel.
+Raster is an early-development Rust-native Windows compatibility runtime with initial PE inspection/mapping and NT process-policy foundations. It is inspired by Proton Experimental's purpose, but is implemented independently in Rust for RustOS; it does not reuse Proton/Wine or a Linux kernel.
 
 - [x] Define the Rust-only architecture and compatibility limits
 - [x] Initial PE32/PE32+ header and section inspection in Rust
@@ -137,7 +137,11 @@ Raster is a planned Rust-native Windows user-mode compatibility runtime. It is n
 - [x] Export tables and base relocation parsing
 - [ ] Broader malformed-file and fuzz testing
 - [x] Rust PE32+ image mapping core with section validation and DIR64 relocation
-- [ ] Connect PE image mapping to isolated x86_64 user processes and Windows API import resolution
+- [x] Initial NTSTATUS representation and process lifecycle state validation
+- [x] Fixed-capacity NT object handle table with access checks and generation-based stale-handle rejection
+- [x] Bounded user address-space region policy with page alignment, overlap checks, W^X rejection, and no-access guard regions
+- [ ] Connect Raster process descriptors and address-space metadata to kernel scheduling, per-process page tables, physical frames, and security capabilities
+- [ ] Implement ring-3 execution, syscall entry, and Windows API import resolution
 - [ ] Essential Windows process, memory, console, and file APIs
 - [ ] Basic Win32 GUI and GDI software rendering
 - [ ] Keyboard and mouse integration
