@@ -16,6 +16,7 @@ mod pci;
 mod paging;
 mod security;
 mod vm;
+mod user_mode;
 
 use bootloader_api::info::MemoryRegionKind;
 use bootloader_api::config::Mapping;
@@ -483,6 +484,99 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         panic!("Private user mapping leaked into the kernel root");
     }
 
+    // Prepare a deterministic one-instruction Ring-3 probe. The code page is
+    // user RX, the stack page is user RW/NX, and the intervening guard page
+    // remains absent from this private address space.
+    let ring3_probe_code = [0xCC_u8]; // INT3
+    if let Some(allocator) = physical_allocator.as_mut() {
+        isolated_address_space
+            .map_user_executable_page(
+                physical_offset,
+                allocator,
+                paging::RING3_PROBE_CODE_ADDRESS,
+                &ring3_probe_code,
+            )
+            .unwrap_or_else(|error| panic!("Could not map Ring-3 code page: {:?}", error));
+        isolated_address_space
+            .map_user_stack_page(
+                physical_offset,
+                allocator,
+                paging::RING3_PROBE_STACK_ADDRESS,
+            )
+            .unwrap_or_else(|error| panic!("Could not map Ring-3 stack page: {:?}", error));
+    } else {
+        panic!("Physical frame allocator unavailable for Ring-3 probe");
+    }
+
+    let ring3_code_readable = isolated_address_space
+        .validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_CODE_ADDRESS,
+            1,
+            UserAccess::Read,
+        )
+        .is_ok();
+    let ring3_code_executable = isolated_address_space
+        .validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_CODE_ADDRESS,
+            1,
+            UserAccess::Execute,
+        )
+        .is_ok();
+    let ring3_code_not_writable = matches!(
+        isolated_address_space.validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_CODE_ADDRESS,
+            1,
+            UserAccess::Write,
+        ),
+        Err(UserAccessError::NotWritable)
+    );
+    let ring3_stack_writable = isolated_address_space
+        .validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_STACK_ADDRESS,
+            8,
+            UserAccess::Write,
+        )
+        .is_ok();
+    let ring3_stack_not_executable = matches!(
+        isolated_address_space.validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_STACK_ADDRESS,
+            8,
+            UserAccess::Execute,
+        ),
+        Err(UserAccessError::NotExecutable)
+    );
+    let ring3_guard_unmapped = matches!(
+        isolated_address_space.validate_user_buffer_access(
+            physical_offset,
+            paging::RING3_PROBE_GUARD_ADDRESS,
+            1,
+            UserAccess::Read,
+        ),
+        Err(UserAccessError::UnmappedPage)
+    );
+
+    if !ring3_code_readable
+        || !ring3_code_executable
+        || !ring3_code_not_writable
+        || !ring3_stack_writable
+        || !ring3_stack_not_executable
+        || !ring3_guard_unmapped
+    {
+        panic!("Ring-3 code/stack permissions or guard-page validation failed");
+    }
+
+    if let Some(mut output) = serial() {
+        let _ = writeln!(
+            output,
+            "RUSTOS_RING3_PROBE_READY code_rx=true stack_rw_nx=true guard_unmapped=true"
+        );
+    }
+
     // Transfer ownership of the bootloader framebuffer into the long-lived
     // console. The buffer remains mapped for the lifetime of the kernel.
     let desktop_stats = framebuffer::DesktopStats {
@@ -829,6 +923,20 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 let _ = writeln!(output, "RUSTOS_TIMER_READY ticks={tick_count}");
             }
             timer_reported = true;
+        }
+
+        if timer_reported {
+            // The ring-3 probe intentionally does not return: its INT3 handler
+            // emits the QEMU marker on the configured TSS.RSP0 stack and halts.
+            let _activation = isolated_address_space.activate();
+            // SAFETY: the probe code/stack permissions and guard page were
+            // validated above; GDT user selectors and TSS.RSP0 were verified.
+            unsafe {
+                user_mode::enter_user_mode(
+                    paging::RING3_PROBE_CODE_ADDRESS,
+                    paging::RING3_PROBE_STACK_TOP,
+                );
+            }
         }
 
         interrupts::halt_until_interrupt();
