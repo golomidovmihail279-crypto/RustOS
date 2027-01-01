@@ -573,7 +573,7 @@ impl<const N: usize> AddressSpace<N> {
         let Some(slot) = self
             .regions
             .iter_mut()
-            .find(|slot| slot.is_some_and(|region| region.base == base))
+            .find(|slot| slot.as_ref().is_some_and(|region| region.base == base))
         else {
             return Err(NtStatus::NOT_FOUND);
         };
