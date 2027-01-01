@@ -2,7 +2,8 @@ use rustos_memory_core::{
     FrameAllocator as RustOsFrameAllocator,
     PhysicalFrame as RustOsPhysicalFrame,
 };
-use x86_64::registers::control::Cr3;
+use x86_64::registers::control::{Cr3, Cr3Flags};
+use core::marker::PhantomData;
 use x86_64::structures::paging::{
     FrameAllocator as PagingFrameAllocator, Mapper, OffsetPageTable, Page, PageTable,
     PageTableFlags, PhysFrame, Size4KiB, Translate,
@@ -33,6 +34,12 @@ pub enum PagingError {
     InvalidPagePermissions,
     UserMappingUnsupported,
     RegionTooLargeToReclaim,
+    AddressSpaceRootAllocationFailed,
+    AddressSpaceRootMappingFailed,
+    UserProbeAlreadyMapped,
+    UserProbeMappingFailed,
+    UserProbeUnmappingFailed,
+    AddressSpaceKernelMappingMissing,
 }
 
 /// Adapts the validated RustOS physical-frame source to x86_64's mapper API.
@@ -159,6 +166,267 @@ pub fn initialize(
     Ok(())
 }
 
+
+
+
+/// A separate PML4 root that shares only the supervisor kernel mappings needed
+/// by the current kernel image, stack, heap, physical-memory window, and VM
+/// reservations. User space occupies a different lower-half PML4 slot.
+pub struct ProcessAddressSpace {
+    root_frame: PhysFrame<Size4KiB>,
+    kernel_stack_address: u64,
+    kernel_code_address: u64,
+    kernel_heap_address: u64,
+}
+
+pub const USER_PROBE_VIRTUAL_ADDRESS: u64 = 0x0000_2000_0000_0000;
+const KERNEL_VM_SHARED_VIRTUAL_ADDRESS: u64 = 0x0000_5000_0000_0000;
+
+/// Keeps the previous CR3 active-state and interrupt state for restoration.
+pub struct AddressSpaceActivation<'a> {
+    _address_space: PhantomData<&'a ProcessAddressSpace>,
+    previous_frame: PhysFrame<Size4KiB>,
+    previous_flags: Cr3Flags,
+    interrupts_were_enabled: bool,
+}
+
+impl Drop for AddressSpaceActivation<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the previous root was active on entry and has not been freed.
+        unsafe { Cr3::write(self.previous_frame, self.previous_flags) };
+        if self.interrupts_were_enabled {
+            x86_64::instructions::interrupts::enable();
+        }
+    }
+}
+
+impl ProcessAddressSpace {
+    fn mapper(&self, physical_memory_offset: u64) -> OffsetPageTable<'static> {
+        let physical_offset = VirtAddr::new(physical_memory_offset);
+        let root_virtual = physical_offset + self.root_frame.start_address().as_u64();
+
+        // SAFETY: the root frame is owned by this address space and the bootloader
+        // physical-memory window is shared in every cloned kernel address space.
+        let root_table = unsafe { &mut *root_virtual.as_mut_ptr::<PageTable>() };
+
+        // SAFETY: the root table and physical-memory window live for the kernel lifetime.
+        unsafe { OffsetPageTable::new(root_table, physical_offset) }
+    }
+
+    pub const fn user_probe_address(&self) -> u64 {
+        USER_PROBE_VIRTUAL_ADDRESS
+    }
+
+    /// Checks that the new root retains the current kernel code, stack, and heap.
+    pub fn kernel_mappings_ready(&self, physical_memory_offset: u64) -> bool {
+        let mut mapper = self.mapper(physical_memory_offset);
+        mapper.translate_addr(VirtAddr::new(self.kernel_stack_address)).is_some()
+            && mapper.translate_addr(VirtAddr::new(self.kernel_code_address)).is_some()
+            && mapper.translate_addr(VirtAddr::new(self.kernel_heap_address)).is_some()
+    }
+
+    /// Confirms that this root is distinct from the currently active root.
+    pub fn is_separate_from_active_root(&self) -> bool {
+        Cr3::read().0 != self.root_frame
+    }
+
+    /// Maps one user-accessible, writable, NX test page in the private lower half.
+    pub fn map_user_probe_page(
+        &self,
+        physical_memory_offset: u64,
+        frame_allocator: &mut RustOsFrameAllocator<'_>,
+    ) -> Result<(), PagingError> {
+        let mut mapper = self.mapper(physical_memory_offset);
+        let page = Page::<Size4KiB>::containing_address(
+            VirtAddr::new(USER_PROBE_VIRTUAL_ADDRESS),
+        );
+        if mapper.translate_addr(page.start_address()).is_some() {
+            return Err(PagingError::UserProbeAlreadyMapped);
+        }
+
+        let frame = frame_allocator
+            .allocate()
+            .ok_or(PagingError::PhysicalFrameUnavailable)?;
+        let target_frame =
+            match PhysFrame::<Size4KiB>::from_start_address(PhysAddr::new(frame.start_address())) {
+                Ok(target) => target,
+                Err(_) => {
+                    // SAFETY: this just-allocated frame was not mapped.
+                    unsafe { frame_allocator.deallocate(frame) }
+                        .map_err(|_| PagingError::FrameRecycleFailed)?;
+                    return Err(PagingError::InvalidPhysicalFrame);
+                }
+            };
+
+        let mapping_result = {
+            let mut adapter = FrameAdapter {
+                inner: frame_allocator,
+            };
+
+            // SAFETY: this address-space root is private, the target page was
+            // verified unmapped, and data/table frames are exclusively allocated.
+            unsafe {
+                mapper.map_to(
+                    page,
+                    target_frame,
+                    PageTableFlags::PRESENT
+                        | PageTableFlags::WRITABLE
+                        | PageTableFlags::USER_ACCESSIBLE
+                        | PageTableFlags::NO_EXECUTE,
+                    &mut adapter,
+                )
+            }
+        };
+
+        match mapping_result {
+            Ok(flush) => {
+                // The new CR3 load will flush non-global translations for this root.
+                flush.flush();
+                Ok(())
+            }
+            Err(_) => {
+                // SAFETY: map_to returned an error; the data frame was not mapped.
+                unsafe { frame_allocator.deallocate(frame) }
+                    .map_err(|_| PagingError::FrameRecycleFailed)?;
+                Err(PagingError::UserProbeMappingFailed)
+            }
+        }
+    }
+
+    /// Unmaps the test page and returns its data frame after a TLB flush.
+    pub fn unmap_user_probe_page(
+        &self,
+        physical_memory_offset: u64,
+        frame_allocator: &mut RustOsFrameAllocator<'_>,
+    ) -> Result<(), PagingError> {
+        let mut mapper = self.mapper(physical_memory_offset);
+        let page = Page::<Size4KiB>::containing_address(
+            VirtAddr::new(USER_PROBE_VIRTUAL_ADDRESS),
+        );
+        let (frame, flush) = mapper
+            .unmap(page)
+            .map_err(|_| PagingError::UserProbeUnmappingFailed)?;
+        flush.flush();
+
+        let mut adapter = FrameAdapter {
+            inner: frame_allocator,
+        };
+        adapter.release_frame(frame)
+    }
+
+    /// Activates this root while interrupts are disabled and returns a guard
+    /// that restores the prior CR3 and interrupt state when dropped.
+    ///
+    /// The kernel image, current stack, heap, and required VM ranges are shared
+    /// as supervisor-only mappings. This is a single-CPU bootstrap primitive;
+    /// SMP shootdowns and per-CPU address-space ownership are not implemented.
+    pub fn activate(&self) -> AddressSpaceActivation<'_> {
+        let interrupts_were_enabled = x86_64::instructions::interrupts::are_enabled();
+        x86_64::instructions::interrupts::disable();
+
+        let (previous_frame, previous_flags) = Cr3::read();
+        // SAFETY: create_process_address_space cloned the kernel mappings needed
+        // by the current execution context into this new root.
+        unsafe { Cr3::write(self.root_frame, previous_flags) };
+
+        AddressSpaceActivation {
+            _address_space: PhantomData,
+            previous_frame,
+            previous_flags,
+            interrupts_were_enabled,
+        }
+    }
+}
+
+/// Creates an isolated PML4 root while retaining the current kernel mappings.
+///
+/// All upper-half entries are shared as supervisor-only. A small explicit set
+/// of lower-half PML4 entries is shared for the boot stack, kernel heap, heap
+/// extension, paging probe, and kernel VM region. Other lower-half entries start
+/// empty and are available for private user mappings.
+pub fn create_process_address_space(
+    physical_memory_offset: u64,
+    frame_allocator: &mut RustOsFrameAllocator<'_>,
+    kernel_heap_address: u64,
+) -> Result<ProcessAddressSpace, PagingError> {
+    let root = frame_allocator
+        .allocate()
+        .ok_or(PagingError::AddressSpaceRootAllocationFailed)?;
+    let root_frame = match PhysFrame::<Size4KiB>::from_start_address(PhysAddr::new(root.start_address())) {
+        Ok(frame) => frame,
+        Err(_) => {
+            // SAFETY: the newly allocated root frame was not installed in CR3.
+            unsafe { frame_allocator.deallocate(root) }
+                .map_err(|_| PagingError::FrameRecycleFailed)?;
+            return Err(PagingError::InvalidPhysicalFrame);
+        }
+    };
+
+    let stack_pointer: u64;
+    // SAFETY: reading RSP has no side effects and is valid at kernel privilege level.
+    unsafe {
+        core::arch::asm!(
+            "mov {}, rsp",
+            out(reg) stack_pointer,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+
+    let kernel_code_address = create_process_address_space as *const () as u64;
+    let shared_addresses = [
+        stack_pointer,
+        kernel_code_address,
+        physical_memory_offset,
+        kernel_heap_address,
+        PROBE_VIRTUAL_ADDRESS,
+        HEAP_EXTENSION_VIRTUAL_ADDRESS,
+        KERNEL_VM_SHARED_VIRTUAL_ADDRESS,
+    ];
+    let shared_indices = shared_addresses.map(pml4_index);
+
+    let physical_offset = VirtAddr::new(physical_memory_offset);
+    let root_virtual = physical_offset + root_frame.start_address().as_u64();
+
+    // SAFETY: the new root frame is uniquely allocated and reachable through
+    // the bootloader's complete physical-memory mapping.
+    let new_root = unsafe { &mut *root_virtual.as_mut_ptr::<PageTable>() };
+    // SAFETY: the new root page was allocated exclusively and is not active.
+    unsafe {
+        core::ptr::write_bytes(
+            root_virtual.as_mut_ptr::<u8>(),
+            0,
+            core::mem::size_of::<PageTable>(),
+        );
+    }
+
+    let (active_root_frame, _) = Cr3::read();
+    let active_root_virtual = physical_offset + active_root_frame.start_address().as_u64();
+    // SAFETY: CR3 names the active PML4 and the physical-memory mapping is active.
+    let active_root = unsafe { &*active_root_virtual.as_ptr::<PageTable>() };
+
+    for (index, (source, destination)) in
+        active_root.iter().zip(new_root.iter_mut()).enumerate()
+    {
+        let is_shared = index >= 256 || shared_indices.contains(&index);
+        if is_shared && !source.is_unused() {
+            *destination = source.clone();
+            destination.set_flags(
+                destination.flags() & !PageTableFlags::USER_ACCESSIBLE,
+            );
+        }
+    }
+
+    Ok(ProcessAddressSpace {
+        root_frame,
+        kernel_stack_address: stack_pointer,
+        kernel_code_address,
+        kernel_heap_address,
+    })
+}
+
+const fn pml4_index(address: u64) -> usize {
+    ((address >> 39) & 0x1FF) as usize
+}
 
 
 /// Enables the architectural NX bit before any non-executable mappings are installed.

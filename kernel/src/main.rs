@@ -293,6 +293,76 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     interrupts::init(keyboard_ready);
 
+    // Create a private lower-half page-table root while retaining the kernel's
+    // code, active stack, heap, physical window, and VM mappings as supervisor-only.
+    let isolated_address_space = match (physical_memory_offset, physical_allocator.as_mut()) {
+        (Some(offset), Some(allocator)) => paging::create_process_address_space(
+            offset,
+            allocator,
+            memory::heap_storage_address(),
+        )
+        .ok(),
+        _ => None,
+    }
+    .unwrap_or_else(|| panic!("Could not create isolated process address space"));
+
+    let kernel_mappings_shared = isolated_address_space
+        .kernel_mappings_ready(physical_offset);
+    let address_space_is_separate = isolated_address_space.is_separate_from_active_root();
+    if !kernel_mappings_shared || !address_space_is_separate {
+        panic!("Isolated address-space root validation failed");
+    }
+
+    if let Some(allocator) = physical_allocator.as_mut() {
+        isolated_address_space
+            .map_user_probe_page(physical_offset, allocator)
+            .unwrap_or_else(|error| panic!("Could not map private user page: {:?}", error));
+    } else {
+        panic!("Physical frame allocator unavailable for private user page");
+    }
+
+    let user_page_read_write_ok = {
+        let _activation = isolated_address_space.activate();
+        let pointer = isolated_address_space.user_probe_address() as *mut u64;
+
+        if security_features.smap {
+            // SAFETY: the CPU advertised SMAP and the kernel enabled CR4.SMAP.
+            unsafe { core::arch::asm!("stac", options(nostack)) };
+        }
+
+        // SAFETY: the private page is mapped PRESENT | USER | WRITABLE | NX
+        // in the currently active CR3. STAC/CLAC brackets access when SMAP is on.
+        let value = unsafe {
+            pointer.write_volatile(0x5553_4552_5350_4143);
+            pointer.read_volatile()
+        };
+
+        if security_features.smap {
+            // SAFETY: paired with STAC above; restore supervisor access policy.
+            unsafe { core::arch::asm!("clac", options(nostack)) };
+        }
+
+        value == 0x5553_4552_5350_4143
+    };
+
+    if !user_page_read_write_ok {
+        panic!("Private user page read/write probe failed");
+    }
+
+    if let Some(allocator) = physical_allocator.as_mut() {
+        isolated_address_space
+            .unmap_user_probe_page(physical_offset, allocator)
+            .unwrap_or_else(|error| panic!("Could not unmap private user page: {:?}", error));
+    }
+
+    let user_mapping_isolated = !paging::is_mapped(
+        physical_offset,
+        paging::USER_PROBE_VIRTUAL_ADDRESS,
+    );
+    if !user_mapping_isolated {
+        panic!("Private user mapping leaked into the kernel root");
+    }
+
     let mut uart = serial();
 
     if let Some(output) = uart.as_mut() {
@@ -326,6 +396,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             kernel_task_stack_canary_ready
         );
         let _ = writeln!(output, "RUSTOS_KERNEL_STACK_READY");
+        let _ = writeln!(
+            output,
+            "Process address space: separate CR3: {}, kernel mappings shared: {}, user page read/write: {}, user mapping absent from kernel root: {}",
+            address_space_is_separate,
+            kernel_mappings_shared,
+            user_page_read_write_ok,
+            user_mapping_isolated
+        );
+        let _ = writeln!(output, "RUSTOS_ADDRESS_SPACE_READY");
         let _ = writeln!(output, "Architecture: x86_64");
         let _ = writeln!(output, "Boot path: Legacy BIOS");
         let _ = writeln!(
