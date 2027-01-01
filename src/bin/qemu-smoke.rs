@@ -12,6 +12,7 @@ const HEAP_GROWTH_MARKER: &str = "RUSTOS_HEAP_GROWTH_READY";
 const PAGING_MARKER: &str = "RUSTOS_PAGING_READY";
 const KERNEL_VM_MARKER: &str = "RUSTOS_KERNEL_VM_READY";
 const SECURITY_MARKER: &str = "RUSTOS_SECURITY_READY";
+const EXCEPTION_DIAGNOSTICS_MARKER: &str = "RUSTOS_EXCEPTION_DIAGNOSTICS_READY";
 const CPU_MARKER: &str = "RUSTOS_CPU_READY";
 const DOUBLE_FAULT_IST_MARKER: &str = "RUSTOS_DOUBLE_FAULT_IST_READY";
 const KERNEL_STACK_MARKER: &str = "RUSTOS_KERNEL_STACK_READY";
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
     let mut paging_ready = false;
     let mut kernel_vm_ready = false;
     let mut security_marker_seen = false;
+    let mut exception_diagnostics_marker_seen = false;
     let mut cpu_marker_seen = false;
     let mut cpu_baseline_ready = false;
     let mut required_cpu_protections_ready = false;
@@ -122,6 +124,9 @@ fn main() -> ExitCode {
                 if line.contains("CPU protections:") {
                     required_cpu_protections_ready =
                         line.contains("NX=true") && line.contains("WP=true");
+                }
+                if line.contains(EXCEPTION_DIAGNOSTICS_MARKER) {
+                    exception_diagnostics_marker_seen = true;
                 }
                 if line.contains(CPU_MARKER) {
                     cpu_marker_seen = true;
@@ -217,6 +222,7 @@ fn main() -> ExitCode {
         && paging_ready
         && kernel_vm_ready
         && security_marker_seen
+        && exception_diagnostics_marker_seen
         && cpu_marker_seen
         && cpu_baseline_ready
         && required_cpu_protections_ready
@@ -232,11 +238,11 @@ fn main() -> ExitCode {
         && user_page_access_configuration_ready
         && timer_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU inventory, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt test: PASSED");
+        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, CPU marker: {}, CPU baseline: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, timer IRQ: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, timer IRQ: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -246,6 +252,7 @@ fn main() -> ExitCode {
             paging_ready,
             kernel_vm_ready,
             security_marker_seen,
+            exception_diagnostics_marker_seen,
             cpu_marker_seen,
             cpu_baseline_ready,
             required_cpu_protections_ready,
