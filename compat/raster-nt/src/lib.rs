@@ -1500,6 +1500,7 @@ mod tests {
 pub const RASTER_SYSCALL_ABI_VERSION: u64 = 0x0001_0000;
 /// Required x86 RFLAGS bit that must be set in an interrupt-return frame.
 const RFLAGS_RESERVED_ONE: u64 = 1 << 1;
+const RFLAGS_IOPL_MASK: u64 = 3 << 12;
 
 /// Stable Raster-internal syscall identifiers.
 ///
@@ -1549,6 +1550,8 @@ pub struct RasterSyscallFrame {
     pub user_flags: u64,
     pub user_code_selector: u16,
     pub user_stack_selector: u16,
+    /// Reserved for ABI evolution; callers must set it to zero.
+    pub reserved: u32,
 }
 
 impl RasterSyscallFrame {
@@ -1569,6 +1572,7 @@ impl RasterSyscallFrame {
             user_flags,
             user_code_selector,
             user_stack_selector,
+            reserved: 0,
         }
     }
 
@@ -1588,7 +1592,10 @@ impl RasterSyscallFrame {
         {
             return Err(NtStatus::INVALID_PARAMETER);
         }
-        if self.user_flags & RFLAGS_RESERVED_ONE == 0 {
+        if self.user_flags & RFLAGS_RESERVED_ONE == 0
+            || self.user_flags & RFLAGS_IOPL_MASK != 0
+            || self.reserved != 0
+        {
             return Err(NtStatus::INVALID_PARAMETER);
         }
         Ok(())
@@ -1603,12 +1610,18 @@ impl RasterSyscallFrame {
 #[repr(C)]
 pub struct RasterSyscallReturn {
     pub status: NtStatus,
+    /// Reserved for ABI evolution; always zero in version 1.0.
+    pub reserved: u32,
     pub value: u64,
 }
 
 impl RasterSyscallReturn {
     pub const fn new(status: NtStatus, value: u64) -> Self {
-        Self { status, value }
+        Self {
+            status,
+            reserved: 0,
+            value,
+        }
     }
 
     pub const fn failure(status: NtStatus) -> Self {
@@ -1843,6 +1856,26 @@ mod syscall_abi_tests {
         assert_eq!(
             missing_service,
             RasterSyscallReturn::failure(NtStatus::NOT_IMPLEMENTED)
+        );
+    }
+
+    #[test]
+    fn rejects_nonzero_reserved_fields_and_user_iopl() {
+        let mut services = MockServices::default();
+        let mut frame =
+            valid_frame(RasterSyscallNumber::QueryAbiVersion.raw(), [0; 6]);
+        frame.reserved = 1;
+        assert_eq!(
+            dispatch_raster_syscall(&frame, &mut services),
+            RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER)
+        );
+
+        let mut frame =
+            valid_frame(RasterSyscallNumber::QueryAbiVersion.raw(), [0; 6]);
+        frame.user_flags |= 1 << 12;
+        assert_eq!(
+            dispatch_raster_syscall(&frame, &mut services),
+            RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER)
         );
     }
 
