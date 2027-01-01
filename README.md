@@ -25,7 +25,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - A standalone no_std capability policy core with opaque generation handles bound to principals, per-resource permissions, subset-only cross-principal delegation, stale-handle rejection, per-process revocation, and resource-wide revocation. The task scheduling policy maps non-reused TaskIds to security principals and revokes task-owned capabilities on its explicit termination path. Kernel syscall and service integration is still pending.
 - Initial no_std Rust document model, UTF-8 text editing, and approximate Writer page pagination.
 - A no_std framebuffer core with clipped, row-oriented pixel fills and unit tests for RGB, BGR, indexed, custom channel layouts, clipping, and malformed buffers.
-- Raster's initial no_std NT policy core: fixed-capacity generation-checked object handles, process lifecycle transitions, and bounded user virtual-memory region descriptors with W^X and guard-page checks. These are policy models, not wired kernel objects or runnable Windows processes.
+- Raster's no_std NT policy core: fixed-capacity 64-bit generation-checked object handles, process lifecycle transitions, W^X-checked user address-space metadata, and a bounded thread registry. Thread creation validates executable start addresses, writable stacks, and thread-environment (TEB) mappings; lifecycle transitions and process-wide termination are unit-tested. These remain metadata/policy foundations, not ring-3 execution or a complete Windows NT implementation.
 - GitHub Actions build, unit-test, and QEMU boot-test workflow.
 
 ## Security status
