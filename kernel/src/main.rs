@@ -617,6 +617,11 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         if pci_count > 0 {
             let _ = writeln!(output, "RUSTOS_PCI_READY count={pci_count}");
         }
+        let graphics_count = pci::report_graphics_devices(output);
+        let _ = writeln!(output, "PCI display adapters found: {graphics_count}");
+        if graphics_count > 0 {
+            let _ = writeln!(output, "RUSTOS_GPU_READY count={graphics_count}");
+        }
         let _ = writeln!(
             output,
             "Keyboard: {}",
@@ -693,7 +698,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                             ShellCommand::Help => {
                                 let _ = writeln!(
                                     output,
-                                    "COMMANDS: HELP INFO CPU MEMORY DEVICES CLEAR VERSION"
+                                    "COMMANDS: HELP INFO CPU MEMORY DEVICES GPU CLEAR VERSION"
                                 );
                             }
                             ShellCommand::Info => {
@@ -754,6 +759,14 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                             ShellCommand::Devices => {
                                 let count = pci::report_devices(output);
                                 let _ = writeln!(output, "PCI FUNCTIONS FOUND: {count}");
+                            }
+                            ShellCommand::Graphics => {
+                                let count = pci::report_graphics_devices(output);
+                                let _ = writeln!(output, "DISPLAY CONTROLLERS FOUND: {count}");
+                                let _ = writeln!(
+                                    output,
+                                    "PCI identity does not confirm driver or graphics API support."
+                                );
                             }
                             ShellCommand::Clear => {
                                 output.clear();
