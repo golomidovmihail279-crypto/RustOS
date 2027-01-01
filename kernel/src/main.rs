@@ -496,7 +496,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                     physical_offset,
                     allocator,
                     paging::RING3_PROBE_CODE_ADDRESS,
-                    &[0xCC],
+                    &[0xCD, 0x80, 0xCC],
                 )
                 .unwrap_or_else(|error| panic!("Could not map Ring-3 probe code: {:?}", error));
             isolated_address_space
