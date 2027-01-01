@@ -5,6 +5,7 @@ use x86_64::instructions::port::Port;
 use x86_64::structures::idt::{
     InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode,
 };
+#[cfg(feature = "ring3-smoke")]
 use x86_64::PrivilegeLevel;
 
 const MASTER_PIC_COMMAND: u16 = 0x20;
@@ -34,9 +35,12 @@ pub fn init(keyboard_enabled: bool, mouse_enabled: bool) {
         idt.divide_error.set_handler_fn(fatal_exception);
         idt.debug.set_handler_fn(fatal_exception);
         idt.non_maskable_interrupt.set_handler_fn(fatal_exception);
+        #[cfg(feature = "ring3-smoke")]
         idt.breakpoint
             .set_handler_fn(breakpoint_handler)
             .set_privilege_level(PrivilegeLevel::Ring3);
+        #[cfg(not(feature = "ring3-smoke"))]
+        idt.breakpoint.set_handler_fn(breakpoint_handler);
         idt.invalid_opcode.set_handler_fn(fatal_exception);
         idt.device_not_available.set_handler_fn(fatal_exception);
         idt.double_fault
@@ -97,20 +101,22 @@ extern "x86-interrupt" fn mouse_interrupt_handler(_frame: InterruptStackFrame) {
     }
 }
 
-extern "x86-interrupt" fn breakpoint_handler(frame: InterruptStackFrame) {
-    if frame.code_segment.rpl() == PrivilegeLevel::Ring3 {
+extern "x86-interrupt" fn breakpoint_handler(_frame: InterruptStackFrame) {
+    #[cfg(feature = "ring3-smoke")]
+    if _frame.code_segment.rpl() == PrivilegeLevel::Ring3 {
         if let Some(mut output) = crate::serial() {
             let _ = writeln!(
                 output,
                 "RUSTOS_RING3_TRAP_READY cs={:?}",
-                frame.code_segment
+                _frame.code_segment
             );
         }
-        // The probe deliberately stops here. The interrupt has already
-        // exercised the ring-3 -> ring-0 transition and TSS.RSP0 stack switch.
+        // The opt-in probe deliberately stops here after verifying the
+        // ring-3 -> ring-0 transition and TSS.RSP0 stack switch.
         halt_forever();
     }
 
+    // Without ring3-smoke, user-mode software INT3 is not enabled by the IDT.
     // A kernel breakpoint remains recoverable.
 }
 
