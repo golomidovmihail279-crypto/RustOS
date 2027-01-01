@@ -1,0 +1,817 @@
+#![no_std]
+
+//! Allocation-free foundations for Raster's Windows NT compatibility layer.
+//!
+//! This crate models process lifecycle, generation-checked object handles, and
+//! user address-space regions. It deliberately does not execute code, create
+//! ring-3 processes, install page tables, or claim full Windows NT semantics.
+
+/// Page size used by the x86_64 Raster address-space policy.
+pub const PAGE_SIZE: u64 = 4096;
+/// Lowest user virtual address accepted by the current x86_64 policy.
+pub const USER_ADDRESS_MIN: u64 = 0x0000_0000_0001_0000;
+/// Exclusive upper bound of the current lower-half user address space.
+pub const USER_ADDRESS_MAX: u64 = 0x0000_8000_0000_0000;
+
+/// A Windows-style NTSTATUS value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct NtStatus(u32);
+
+impl NtStatus {
+    pub const SUCCESS: Self = Self(0x0000_0000);
+    pub const PENDING: Self = Self(0x0000_0103);
+    pub const INVALID_PARAMETER: Self = Self(0xC000_000D);
+    pub const INVALID_DEVICE_STATE: Self = Self(0xC000_0184);
+    pub const ACCESS_DENIED: Self = Self(0xC000_0022);
+    pub const INSUFFICIENT_RESOURCES: Self = Self(0xC000_009A);
+    pub const INVALID_HANDLE: Self = Self(0xC000_0008);
+    pub const OBJECT_TYPE_MISMATCH: Self = Self(0xC000_0024);
+    pub const PROCESS_IS_TERMINATING: Self = Self(0xC000_010A);
+    pub const CONFLICTING_ADDRESSES: Self = Self(0xC000_0018);
+    pub const INVALID_PAGE_PROTECTION: Self = Self(0xC000_0045);
+    pub const NOT_FOUND: Self = Self(0xC000_0225);
+    pub const NOT_IMPLEMENTED: Self = Self(0xC000_0002);
+
+    pub const fn from_raw(value: u32) -> Self {
+        Self(value)
+    }
+
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// NT_SUCCESS semantics: success and informational values are non-negative.
+    pub const fn is_success(self) -> bool {
+        self.0 & 0x8000_0000 == 0
+    }
+}
+
+/// A bit set of access rights granted to an NT object handle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct AccessMask(u32);
+
+impl AccessMask {
+    pub const NONE: Self = Self(0);
+    pub const QUERY: Self = Self(1 << 0);
+    pub const SYNCHRONIZE: Self = Self(1 << 1);
+    pub const READ: Self = Self(1 << 2);
+    pub const WRITE: Self = Self(1 << 3);
+    pub const EXECUTE: Self = Self(1 << 4);
+    pub const DUPLICATE: Self = Self(1 << 5);
+    pub const ALL: Self = Self(u32::MAX);
+
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn contains(self, requested: Self) -> bool {
+        self.0 & requested.0 == requested.0
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// Object categories understood by the initial Raster NT object model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ObjectType {
+    Process,
+    Thread,
+    Event,
+    File,
+    Section,
+    Console,
+}
+
+/// A stable reference to a kernel-owned object, not a raw memory pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NtObjectRef {
+    pub object_type: ObjectType,
+    pub object_id: u64,
+}
+
+impl NtObjectRef {
+    pub const fn new(object_type: ObjectType, object_id: u64) -> Self {
+        Self {
+            object_type,
+            object_id,
+        }
+    }
+}
+
+/// A user-visible handle. The raw value combines a slot index and generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct NtHandle(u32);
+
+impl NtHandle {
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HandleSlot {
+    generation: u16,
+    object: Option<NtObjectRef>,
+    access: AccessMask,
+}
+
+impl HandleSlot {
+    const EMPTY: Self = Self {
+        generation: 1,
+        object: None,
+        access: AccessMask::NONE,
+    };
+
+    fn advance_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.generation = 1;
+        }
+    }
+}
+
+/// A bounded, allocation-free NT handle table.
+///
+/// The upper 16 bits of a handle are its generation; the lower 16 bits contain
+/// a one-based slot index. Closing a handle changes the generation so stale
+/// values cannot refer to a subsequently reused slot.
+pub struct HandleTable<const N: usize> {
+    slots: [HandleSlot; N],
+}
+
+impl<const N: usize> HandleTable<N> {
+    pub const fn new() -> Self {
+        Self {
+            slots: [HandleSlot::EMPTY; N],
+        }
+    }
+
+    pub fn insert(
+        &mut self,
+        object: NtObjectRef,
+        access: AccessMask,
+    ) -> Result<NtHandle, NtStatus> {
+        if N == 0 || N > u16::MAX as usize || object.object_id == 0 {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+
+        let Some((index, slot)) = self
+            .slots
+            .iter_mut()
+            .enumerate()
+            .find(|(_, slot)| slot.object.is_none())
+        else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+
+        slot.object = Some(object);
+        slot.access = access;
+
+        let one_based_index =
+            u16::try_from(index + 1).map_err(|_| NtStatus::INVALID_PARAMETER)?;
+        let raw = (u32::from(slot.generation) << 16) | u32::from(one_based_index);
+        Ok(NtHandle(raw))
+    }
+
+    pub fn lookup(
+        &self,
+        handle: NtHandle,
+        expected_type: Option<ObjectType>,
+        requested_access: AccessMask,
+    ) -> Result<NtObjectRef, NtStatus> {
+        let (index, generation) = decode_handle(handle)?;
+        let slot = self.slots.get(index).ok_or(NtStatus::INVALID_HANDLE)?;
+
+        if slot.generation != generation {
+            return Err(NtStatus::INVALID_HANDLE);
+        }
+
+        let object = slot.object.ok_or(NtStatus::INVALID_HANDLE)?;
+        if let Some(expected) = expected_type {
+            if object.object_type != expected {
+                return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+            }
+        }
+        if !slot.access.contains(requested_access) {
+            return Err(NtStatus::ACCESS_DENIED);
+        }
+
+        Ok(object)
+    }
+
+    pub fn close(&mut self, handle: NtHandle) -> Result<NtObjectRef, NtStatus> {
+        let (index, generation) = decode_handle(handle)?;
+        let slot = self
+            .slots
+            .get_mut(index)
+            .ok_or(NtStatus::INVALID_HANDLE)?;
+
+        if slot.generation != generation {
+            return Err(NtStatus::INVALID_HANDLE);
+        }
+
+        let object = slot.object.take().ok_or(NtStatus::INVALID_HANDLE)?;
+        slot.access = AccessMask::NONE;
+        slot.advance_generation();
+        Ok(object)
+    }
+
+    /// Invalidates every open handle and advances each affected slot generation.
+    pub fn revoke_all(&mut self) -> usize {
+        let mut revoked = 0;
+        for slot in &mut self.slots {
+            if slot.object.take().is_some() {
+                slot.access = AccessMask::NONE;
+                slot.advance_generation();
+                revoked += 1;
+            }
+        }
+        revoked
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.object.is_some()).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<const N: usize> Default for HandleTable<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn decode_handle(handle: NtHandle) -> Result<(usize, u16), NtStatus> {
+    let index = (handle.0 & 0xFFFF) as u16;
+    let generation = (handle.0 >> 16) as u16;
+
+    if index == 0 || generation == 0 {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+
+    Ok((usize::from(index - 1), generation))
+}
+
+/// State of a Raster-managed Windows process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessState {
+    Created,
+    Ready,
+    Running,
+    Suspended,
+    Exited(i32),
+    Failed(NtStatus),
+}
+
+impl ProcessState {
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Exited(_) | Self::Failed(_))
+    }
+}
+
+/// Initial process descriptor used by the future Raster process host.
+///
+/// It records validated image metadata and lifecycle state. It is not yet a
+/// kernel process control block and does not own page tables or CPU registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessControlBlock {
+    process_id: u64,
+    parent_id: Option<u64>,
+    image_base: u64,
+    image_size: u64,
+    entry_point: u64,
+    state: ProcessState,
+}
+
+impl ProcessControlBlock {
+    pub fn new(
+        process_id: u64,
+        parent_id: Option<u64>,
+        image_base: u64,
+        image_size: u64,
+        entry_point: u64,
+    ) -> Result<Self, NtStatus> {
+        let image_end = image_base
+            .checked_add(image_size)
+            .ok_or(NtStatus::INVALID_PARAMETER)?;
+
+        if process_id == 0
+            || parent_id == Some(process_id)
+            || image_size == 0
+            || image_base < USER_ADDRESS_MIN
+            || image_base % PAGE_SIZE != 0
+            || image_size % PAGE_SIZE != 0
+            || image_end > USER_ADDRESS_MAX
+            || entry_point < image_base
+            || entry_point >= image_end
+        {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+
+        Ok(Self {
+            process_id,
+            parent_id,
+            image_base,
+            image_size,
+            entry_point,
+            state: ProcessState::Created,
+        })
+    }
+
+    pub const fn process_id(&self) -> u64 {
+        self.process_id
+    }
+
+    pub const fn parent_id(&self) -> Option<u64> {
+        self.parent_id
+    }
+
+    pub const fn image_base(&self) -> u64 {
+        self.image_base
+    }
+
+    pub const fn image_size(&self) -> u64 {
+        self.image_size
+    }
+
+    pub const fn entry_point(&self) -> u64 {
+        self.entry_point
+    }
+
+    pub const fn state(&self) -> ProcessState {
+        self.state
+    }
+
+    pub fn mark_ready(&mut self) -> Result<(), NtStatus> {
+        self.require_state(ProcessState::Created)?;
+        self.state = ProcessState::Ready;
+        Ok(())
+    }
+
+    pub fn dispatch(&mut self) -> Result<(), NtStatus> {
+        self.require_state(ProcessState::Ready)?;
+        self.state = ProcessState::Running;
+        Ok(())
+    }
+
+    pub fn yield_to_ready(&mut self) -> Result<(), NtStatus> {
+        self.require_state(ProcessState::Running)?;
+        self.state = ProcessState::Ready;
+        Ok(())
+    }
+
+    pub fn suspend(&mut self) -> Result<(), NtStatus> {
+        match self.state {
+            ProcessState::Ready | ProcessState::Running => {
+                self.state = ProcessState::Suspended;
+                Ok(())
+            }
+            _ => Err(self.invalid_transition_status()),
+        }
+    }
+
+    pub fn resume(&mut self) -> Result<(), NtStatus> {
+        self.require_state(ProcessState::Suspended)?;
+        self.state = ProcessState::Ready;
+        Ok(())
+    }
+
+    pub fn exit(&mut self, exit_code: i32) -> Result<(), NtStatus> {
+        if self.state.is_terminal() {
+            return Err(NtStatus::PROCESS_IS_TERMINATING);
+        }
+        self.state = ProcessState::Exited(exit_code);
+        Ok(())
+    }
+
+    pub fn fail(&mut self, status: NtStatus) -> Result<(), NtStatus> {
+        if self.state.is_terminal() {
+            return Err(NtStatus::PROCESS_IS_TERMINATING);
+        }
+        if status.is_success() {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        self.state = ProcessState::Failed(status);
+        Ok(())
+    }
+
+    fn require_state(&self, expected: ProcessState) -> Result<(), NtStatus> {
+        if self.state == expected {
+            Ok(())
+        } else {
+            Err(self.invalid_transition_status())
+        }
+    }
+
+    fn invalid_transition_status(&self) -> NtStatus {
+        if self.state.is_terminal() {
+            NtStatus::PROCESS_IS_TERMINATING
+        } else {
+            NtStatus::INVALID_DEVICE_STATE
+        }
+    }
+}
+
+/// Page permissions for a Windows user-mode virtual memory region.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct MemoryProtection(u8);
+
+impl MemoryProtection {
+    pub const NO_ACCESS: Self = Self(0);
+    pub const READ: Self = Self(1 << 0);
+    pub const WRITE: Self = Self(1 << 1);
+    pub const EXECUTE: Self = Self(1 << 2);
+    pub const READ_ONLY: Self = Self(Self::READ.0);
+    pub const READ_WRITE: Self = Self(Self::READ.0 | Self::WRITE.0);
+    pub const READ_EXECUTE: Self = Self(Self::READ.0 | Self::EXECUTE.0);
+    pub const READ_WRITE_EXECUTE: Self =
+        Self(Self::READ.0 | Self::WRITE.0 | Self::EXECUTE.0);
+
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub const fn contains(self, required: Self) -> bool {
+        self.0 & required.0 == required.0
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn is_write_execute(self) -> bool {
+        self.contains(Self::WRITE) && self.contains(Self::EXECUTE)
+    }
+}
+
+/// Purpose of a mapped or reserved user virtual-memory range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryRegionKind {
+    Image,
+    Stack,
+    Heap,
+    Shared,
+    Guard,
+}
+
+/// A page-aligned user virtual-memory region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryRegion {
+    pub base: u64,
+    pub size: u64,
+    pub protection: MemoryProtection,
+    pub kind: MemoryRegionKind,
+}
+
+impl MemoryRegion {
+    pub const fn end(self) -> Option<u64> {
+        self.base.checked_add(self.size)
+    }
+
+    pub const fn contains(self, address: u64) -> bool {
+        match self.end() {
+            Some(end) => address >= self.base && address < end,
+            None => false,
+        }
+    }
+
+    pub const fn allows(self, access: MemoryAccess) -> bool {
+        self.protection.contains(access.required_protection())
+    }
+}
+
+/// An operation checked against a region's permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryAccess {
+    Read,
+    Write,
+    Execute,
+}
+
+impl MemoryAccess {
+    const fn required_protection(self) -> MemoryProtection {
+        match self {
+            Self::Read => MemoryProtection::READ,
+            Self::Write => MemoryProtection::WRITE,
+            Self::Execute => MemoryProtection::EXECUTE,
+        }
+    }
+}
+
+/// A bounded user address-space map.
+///
+/// This is metadata only. The kernel must later connect accepted ranges to
+/// process-owned page tables and physical frames before it can host code.
+pub struct AddressSpace<const N: usize> {
+    regions: [Option<MemoryRegion>; N],
+}
+
+impl<const N: usize> AddressSpace<N> {
+    pub const fn new() -> Self {
+        Self { regions: [None; N] }
+    }
+
+    pub fn map(&mut self, region: MemoryRegion) -> Result<(), NtStatus> {
+        let end = region
+            .base
+            .checked_add(region.size)
+            .ok_or(NtStatus::INVALID_PARAMETER)?;
+
+        if N == 0
+            || region.size == 0
+            || region.base < USER_ADDRESS_MIN
+            || region.base % PAGE_SIZE != 0
+            || region.size % PAGE_SIZE != 0
+            || end > USER_ADDRESS_MAX
+        {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+
+        if region.protection.is_write_execute()
+            || (region.kind == MemoryRegionKind::Guard
+                && region.protection != MemoryProtection::NO_ACCESS)
+        {
+            return Err(NtStatus::INVALID_PAGE_PROTECTION);
+        }
+
+        for existing in self.regions.iter().flatten() {
+            let existing_end = existing
+                .end()
+                .ok_or(NtStatus::INVALID_PARAMETER)?;
+            if region.base < existing_end && existing.base < end {
+                return Err(NtStatus::CONFLICTING_ADDRESSES);
+            }
+        }
+
+        let Some(slot) = self.regions.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+
+        *slot = Some(region);
+        Ok(())
+    }
+
+    pub fn unmap(&mut self, base: u64) -> Result<MemoryRegion, NtStatus> {
+        let Some(slot) = self
+            .regions
+            .iter_mut()
+            .find(|slot| slot.is_some_and(|region| region.base == base))
+        else {
+            return Err(NtStatus::NOT_FOUND);
+        };
+
+        slot.take().ok_or(NtStatus::NOT_FOUND)
+    }
+
+    pub fn region_at(&self, address: u64) -> Option<MemoryRegion> {
+        self.regions
+            .iter()
+            .flatten()
+            .copied()
+            .find(|region| region.contains(address))
+    }
+
+    pub fn permits(&self, address: u64, access: MemoryAccess) -> bool {
+        self.region_at(address)
+            .is_some_and(|region| region.allows(access))
+    }
+
+    pub fn len(&self) -> usize {
+        self.regions.iter().filter(|region| region.is_some()).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &MemoryRegion> {
+        self.regions.iter().filter_map(Option::as_ref)
+    }
+}
+
+impl<const N: usize> Default for AddressSpace<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_table_checks_type_rights_and_generation() {
+        let mut handles = HandleTable::<2>::new();
+        let object = NtObjectRef::new(ObjectType::File, 7);
+        let old_handle = handles
+            .insert(object, AccessMask::READ.union(AccessMask::QUERY))
+            .unwrap();
+
+        assert_eq!(
+            handles.lookup(old_handle, Some(ObjectType::File), AccessMask::READ),
+            Ok(object)
+        );
+        assert_eq!(
+            handles.lookup(old_handle, Some(ObjectType::Process), AccessMask::READ),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+        assert_eq!(
+            handles.lookup(old_handle, None, AccessMask::WRITE),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+
+        assert_eq!(handles.close(old_handle), Ok(object));
+        let replacement = NtObjectRef::new(ObjectType::Process, 8);
+        let new_handle = handles
+            .insert(replacement, AccessMask::ALL)
+            .unwrap();
+
+        assert_ne!(old_handle, new_handle);
+        assert_eq!(
+            handles.lookup(old_handle, None, AccessMask::NONE),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        assert_eq!(
+            handles.lookup(new_handle, Some(ObjectType::Process), AccessMask::QUERY),
+            Ok(replacement)
+        );
+    }
+
+    #[test]
+    fn handle_table_rejects_exhaustion_and_revoke_all_invalidates_handles() {
+        let mut handles = HandleTable::<1>::new();
+        let handle = handles
+            .insert(
+                NtObjectRef::new(ObjectType::Event, 1),
+                AccessMask::SYNCHRONIZE,
+            )
+            .unwrap();
+
+        assert_eq!(
+            handles.insert(
+                NtObjectRef::new(ObjectType::Event, 2),
+                AccessMask::SYNCHRONIZE
+            ),
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        );
+        assert_eq!(handles.revoke_all(), 1);
+        assert!(handles.is_empty());
+        assert_eq!(
+            handles.lookup(handle, None, AccessMask::NONE),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn process_lifecycle_enforces_valid_transitions_and_terminal_exit() {
+        let mut process =
+            ProcessControlBlock::new(1, None, 0x400000, 0x3000, 0x401000).unwrap();
+
+        assert_eq!(process.state(), ProcessState::Created);
+        process.mark_ready().unwrap();
+        process.dispatch().unwrap();
+        process.yield_to_ready().unwrap();
+        process.suspend().unwrap();
+        process.resume().unwrap();
+        process.exit(23).unwrap();
+
+        assert_eq!(process.state(), ProcessState::Exited(23));
+        assert_eq!(
+            process.dispatch(),
+            Err(NtStatus::PROCESS_IS_TERMINATING)
+        );
+        assert_eq!(
+            process.exit(0),
+            Err(NtStatus::PROCESS_IS_TERMINATING)
+        );
+    }
+
+    #[test]
+    fn process_descriptor_rejects_invalid_image_ranges() {
+        assert_eq!(
+            ProcessControlBlock::new(0, None, 0x400000, 0x1000, 0x400000),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            ProcessControlBlock::new(1, None, 0x400001, 0x1000, 0x400100),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            ProcessControlBlock::new(1, None, 0x400000, 0x1000, 0x500000),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            ProcessControlBlock::new(1, Some(1), 0x400000, 0x1000, 0x400100),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+    }
+
+    #[test]
+    fn address_space_rejects_writable_executable_and_overlapping_regions() {
+        let mut address_space = AddressSpace::<4>::new();
+        let writable_executable = MemoryRegion {
+            base: 0x10000,
+            size: PAGE_SIZE,
+            protection: MemoryProtection::READ_WRITE_EXECUTE,
+            kind: MemoryRegionKind::Image,
+        };
+        assert_eq!(
+            address_space.map(writable_executable),
+            Err(NtStatus::INVALID_PAGE_PROTECTION)
+        );
+
+        let image = MemoryRegion {
+            base: 0x10000,
+            size: 0x2000,
+            protection: MemoryProtection::READ_EXECUTE,
+            kind: MemoryRegionKind::Image,
+        };
+        address_space.map(image).unwrap();
+
+        let overlapping = MemoryRegion {
+            base: 0x11000,
+            size: PAGE_SIZE,
+            protection: MemoryProtection::READ_WRITE,
+            kind: MemoryRegionKind::Heap,
+        };
+        assert_eq!(
+            address_space.map(overlapping),
+            Err(NtStatus::CONFLICTING_ADDRESSES)
+        );
+    }
+
+    #[test]
+    fn address_space_checks_access_and_reserves_inaccessible_guard_pages() {
+        let mut address_space = AddressSpace::<4>::new();
+        address_space
+            .map(MemoryRegion {
+                base: 0x20000,
+                size: 0x2000,
+                protection: MemoryProtection::READ_WRITE,
+                kind: MemoryRegionKind::Stack,
+            })
+            .unwrap();
+        address_space
+            .map(MemoryRegion {
+                base: 0x1F000,
+                size: PAGE_SIZE,
+                protection: MemoryProtection::NO_ACCESS,
+                kind: MemoryRegionKind::Guard,
+            })
+            .unwrap();
+
+        assert!(address_space.permits(0x20010, MemoryAccess::Read));
+        assert!(address_space.permits(0x20010, MemoryAccess::Write));
+        assert!(!address_space.permits(0x20010, MemoryAccess::Execute));
+        assert!(!address_space.permits(0x1F100, MemoryAccess::Read));
+        assert_eq!(address_space.len(), 2);
+
+        let removed = address_space.unmap(0x1F000).unwrap();
+        assert_eq!(removed.kind, MemoryRegionKind::Guard);
+        assert_eq!(address_space.unmap(0x1F000), Err(NtStatus::NOT_FOUND));
+    }
+
+    #[test]
+    fn address_space_rejects_ranges_outside_user_space_and_bad_guards() {
+        let mut address_space = AddressSpace::<2>::new();
+        let beyond_user_space = MemoryRegion {
+            base: USER_ADDRESS_MAX - PAGE_SIZE,
+            size: PAGE_SIZE * 2,
+            protection: MemoryProtection::READ,
+            kind: MemoryRegionKind::Shared,
+        };
+        assert_eq!(
+            address_space.map(beyond_user_space),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+
+        let accessible_guard = MemoryRegion {
+            base: 0x30000,
+            size: PAGE_SIZE,
+            protection: MemoryProtection::READ,
+            kind: MemoryRegionKind::Guard,
+        };
+        assert_eq!(
+            address_space.map(accessible_guard),
+            Err(NtStatus::INVALID_PAGE_PROTECTION)
+        );
+    }
+}
