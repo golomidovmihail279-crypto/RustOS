@@ -1588,7 +1588,7 @@ impl RasterSyscallFrame {
         if self.user_instruction_pointer < USER_ADDRESS_MIN
             || self.user_instruction_pointer >= USER_ADDRESS_MAX
             || self.user_stack_pointer < USER_ADDRESS_MIN
-            || self.user_stack_pointer > USER_ADDRESS_MAX
+            || self.user_stack_pointer >= USER_ADDRESS_MAX
         {
             return Err(NtStatus::INVALID_PARAMETER);
         }
@@ -1985,6 +1985,22 @@ mod syscall_abi_tests {
         assert_eq!(
             dispatch_raster_syscall(&invalid_ip, &mut services),
             RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER))
+        );
+
+        let invalid_stack_top = RasterSyscallFrame::new(
+            RasterSyscallNumber::QueryAbiVersion.raw(),
+            [0; 6],
+            0x0000_2000_0000_1000,
+            USER_ADDRESS_MAX,
+            RFLAGS_RESERVED_ONE,
+            0x1B,
+            0x23,
+        );
+        assert_eq!(
+            dispatch_raster_syscall(&invalid_stack_top, &mut services),
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(
+                NtStatus::INVALID_PARAMETER
+            ))
         );
 
         let invalid_flags = RasterSyscallFrame::new(
