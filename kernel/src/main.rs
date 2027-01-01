@@ -23,6 +23,8 @@ use core::alloc::Layout;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use rustos_memory_core::{FrameAllocator, MemoryRegion as RustOsMemoryRegion};
+use rustos_input_core::Key;
+use rustos_shell_core::{Command as ShellCommand, LineBuffer};
 use rustos_vm_core::PagePermissions;
 use rustos_user_access_core::{UserAccess, UserAccessError};
 use uart_16550::backend::PioBackend;
@@ -460,6 +462,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         framebuffer::TextConsole::new(pixels, info)
     });
     let display_ready = display.is_some();
+    let mut shell_line = LineBuffer::<64>::new();
 
     let mut uart = serial();
 
@@ -482,6 +485,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         let _ = writeln!(output, "RUSTOS_EXCEPTION_DIAGNOSTICS_READY");
         let _ = writeln!(output, "Framebuffer console: available {}", display_ready);
         let _ = writeln!(output, "RUSTOS_CONSOLE_INIT_DONE");
+        let _ = writeln!(output, "RUSTOS_SHELL_READY");
         let _ = writeln!(
             output,
             "Double-fault IST: {} bytes, slot {}, guard pages unmapped: {}",
@@ -658,8 +662,101 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             if let Some(output) = uart.as_mut() {
                 let _ = keyboard::write_key_event(output, event);
             }
-            if let Some(output) = display.as_mut() {
-                output.push_key_event(event);
+
+            if !event.pressed {
+                continue;
+            }
+
+            match event.key {
+                Key::Character(character) => {
+                    if shell_line.push_character(character) {
+                        if let Some(output) = display.as_mut() {
+                            output.push_key_event(event);
+                        }
+                    }
+                }
+                Key::Backspace => {
+                    if shell_line.backspace() {
+                        if let Some(output) = display.as_mut() {
+                            output.push_key_event(event);
+                        }
+                    }
+                }
+                Key::Enter => {
+                    let command = shell_line.command();
+                    if let Some(output) = display.as_mut() {
+                        output.push_key_event(event);
+                        match command {
+                            ShellCommand::Empty => {}
+                            ShellCommand::Help => {
+                                let _ = writeln!(
+                                    output,
+                                    "COMMANDS: HELP INFO CPU MEMORY CLEAR VERSION"
+                                );
+                            }
+                            ShellCommand::Info => {
+                                let _ = writeln!(output, "RustOS {} / x86_64 / Legacy BIOS", env!("CARGO_PKG_VERSION"));
+                                let _ = writeln!(output, "Experimental kernel. No disk installation.");
+                            }
+                            ShellCommand::Cpu => {
+                                let brand = core::str::from_utf8(&cpu_info.brand)
+                                    .unwrap_or("UNKNOWN CPU")
+                                    .trim_matches('\0')
+                                    .trim();
+                                let _ = writeln!(
+                                    output,
+                                    "CPU: {}",
+                                    if brand.is_empty() { "UNKNOWN CPU" } else { brand }
+                                );
+                                let _ = writeln!(
+                                    output,
+                                    "X64={} SSE2={} NX={} AVX={} AVX2={}",
+                                    cpu_info.long_mode,
+                                    cpu_info.sse2,
+                                    cpu_info.nx,
+                                    cpu_info.avx_hardware,
+                                    cpu_info.avx2_hardware
+                                );
+                            }
+                            ShellCommand::Memory => {
+                                let _ = writeln!(
+                                    output,
+                                    "USABLE RAM: {} MIB",
+                                    usable_memory_bytes / (1024 * 1024)
+                                );
+                                let _ = writeln!(
+                                    output,
+                                    "KERNEL HEAP: {} / {} BYTES",
+                                    memory::ALLOCATOR.used(),
+                                    memory::ALLOCATOR.total_capacity()
+                                );
+                                match physical_frame_count {
+                                    Some(count) => {
+                                        let _ = writeln!(output, "FREE FRAME COUNT AT BOOT: {count}");
+                                    }
+                                    None => {
+                                        let _ = writeln!(output, "FRAME MAP: UNAVAILABLE");
+                                    }
+                                }
+                            }
+                            ShellCommand::Clear => {
+                                output.clear();
+                                let _ = writeln!(output, "RUSTOS SYSTEM CONSOLE");
+                                let _ = writeln!(output, "====================");
+                            }
+                            ShellCommand::Version => {
+                                let _ = writeln!(output, "RustOS kernel {}", env!("CARGO_PKG_VERSION"));
+                                let _ = writeln!(output, "Build channel: development");
+                            }
+                            ShellCommand::Unknown => {
+                                let _ = writeln!(output, "UNKNOWN COMMAND. TYPE HELP.");
+                            }
+                        }
+                        let _ = write!(output, "> ");
+                    }
+                    shell_line.clear();
+                }
+                _ => {}
             }
         }
 
