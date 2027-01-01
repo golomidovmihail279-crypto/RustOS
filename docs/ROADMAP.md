@@ -87,7 +87,8 @@ RustOS is an experimental operating system with all first-party system and appli
 
 - [ ] Window and input system
 - [ ] File manager
-- [ ] Terminal
+- [x] Fixed-capacity diagnostic command shell (HELP, INFO, CPU, MEMORY, CLEAR, VERSION)
+- [ ] Full terminal with command execution and job control
 - [ ] Rust application format and system API
 - [ ] Settings application
 - [ ] Lightweight text editor
