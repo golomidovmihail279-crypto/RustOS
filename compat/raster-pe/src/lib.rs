@@ -1471,6 +1471,72 @@ mod tests {
     }
 
     #[test]
+    fn reads_named_import_bindings_and_iat_rvas() {
+        let file = pe_with_imports();
+        let image = parse_pe(&file).unwrap();
+        let bindings = image.import_bindings(&file).unwrap();
+
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].dll_name, b"KERNEL32.dll");
+        assert_eq!(bindings[0].iat_rva, 0x1050);
+        assert_eq!(
+            bindings[0].symbol,
+            super::PeImportSymbol::Name {
+                hint: 7,
+                name: b"Beep"
+            }
+        );
+    }
+
+    #[test]
+    fn reads_ordinal_import_bindings() {
+        let mut file = pe_with_imports();
+        put_u64(&mut file, 0x240, 0x8000_0000_0000_002A);
+        let image = parse_pe(&file).unwrap();
+        let bindings = image.import_bindings(&file).unwrap();
+
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].iat_rva, 0x1050);
+        assert_eq!(bindings[0].symbol, super::PeImportSymbol::Ordinal(42));
+    }
+
+    #[test]
+    fn reads_32_bit_import_bindings_with_four_byte_slots() {
+        let file = pe32_with_imports();
+        let image = parse_pe(&file).unwrap();
+        let bindings = image.import_bindings(&file).unwrap();
+
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].iat_rva, 0x1050);
+        assert_eq!(
+            bindings[0].symbol,
+            super::PeImportSymbol::Name {
+                hint: 7,
+                name: b"Beep"
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_iat_slots_outside_the_image_or_misaligned() {
+        let mut out_of_range = pe_with_imports();
+        put_u32(&mut out_of_range, 0x210, 0x1FF8);
+        let image = parse_pe(&out_of_range).unwrap();
+        assert_eq!(
+            image.import_bindings(&out_of_range),
+            Err(PeError::InvalidImportThunk)
+        );
+
+        let mut misaligned = pe_with_imports();
+        put_u32(&mut misaligned, 0x210, 0x1054);
+        let image = parse_pe(&misaligned).unwrap();
+        assert_eq!(
+            image.import_bindings(&misaligned),
+            Err(PeError::InvalidImportThunk)
+        );
+    }
+
+    #[test]
     fn reads_ordinal_imports() {
         let mut file = pe_with_imports();
         put_u64(&mut file, 0x240, 0x8000_0000_0000_002A);
