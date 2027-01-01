@@ -452,6 +452,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         panic!("Private user mapping leaked into the kernel root");
     }
 
+    // Transfer ownership of the bootloader framebuffer into the long-lived
+    // console. The buffer remains mapped for the lifetime of the kernel.
+    let mut display = boot_info.framebuffer.take().and_then(|framebuffer| {
+        let info = framebuffer.info();
+        let pixels = framebuffer.into_buffer();
+        framebuffer::TextConsole::new(pixels, info)
+    });
+    let display_ready = display.is_some();
+
     let mut uart = serial();
 
     if let Some(output) = uart.as_mut() {
@@ -471,6 +480,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         );
         let _ = writeln!(output, "RUSTOS_SECURITY_READY");
         let _ = writeln!(output, "RUSTOS_EXCEPTION_DIAGNOSTICS_READY");
+        let _ = writeln!(output, "Framebuffer console: available {}", display_ready);
+        let _ = writeln!(output, "RUSTOS_CONSOLE_INIT_DONE");
         let _ = writeln!(
             output,
             "Double-fault IST: {} bytes, slot {}, guard pages unmapped: {}",
@@ -592,6 +603,53 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         let _ = writeln!(output, "RUSTOS_READY");
     }
 
+    if let Some(output) = display.as_mut() {
+        output.clear();
+        let _ = writeln!(output, "RUSTOS SYSTEM CONSOLE");
+        let _ = writeln!(output, "====================");
+        let _ = writeln!(output, "KERNEL: BOOTED");
+        let cpu_brand = core::str::from_utf8(&cpu_info.brand)
+            .unwrap_or("UNKNOWN CPU")
+            .trim_matches('\0')
+            .trim();
+        let _ = writeln!(output, "CPU: {}", if cpu_brand.is_empty() { "UNKNOWN CPU" } else { cpu_brand });
+        let _ = writeln!(
+            output,
+            "MEMORY MAP: {} MIB USABLE",
+            usable_memory_bytes / (1024 * 1024)
+        );
+        let _ = writeln!(
+            output,
+            "CPU BASELINE: X64={} SSE2={} NX={}",
+            cpu_info.long_mode,
+            cpu_info.sse2,
+            cpu_info.nx
+        );
+        let _ = writeln!(
+            output,
+            "SECURITY: NX={} WP={} SMEP={} SMAP={}",
+            security_features.nx,
+            security_features.supervisor_write_protect,
+            security_features.smep,
+            security_features.smap
+        );
+        let _ = writeln!(
+            output,
+            "FRAMEBUFFER: {}X{}",
+            framebuffer_info.map(|info| info.width).unwrap_or(0),
+            framebuffer_info.map(|info| info.height).unwrap_or(0)
+        );
+        let _ = writeln!(
+            output,
+            "KEYBOARD: {}",
+            if keyboard_ready { "PS/2 READY" } else { "NOT DETECTED" }
+        );
+        let _ = writeln!(output, "HEAP: {} / {} BYTES", heap_used, memory::ALLOCATOR.total_capacity());
+        let _ = writeln!(output, "STATUS: EXPERIMENTAL KERNEL");
+        let _ = writeln!(output, "NO DISK INSTALL / NO USER PROCESSES");
+        let _ = writeln!(output, "\n> ");
+    }
+
     let mut keyboard = keyboard::Ps2Keyboard::new();
     let mut timer_reported = false;
 
@@ -599,6 +657,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         while let Some(event) = keyboard.poll() {
             if let Some(output) = uart.as_mut() {
                 let _ = keyboard::write_key_event(output, event);
+            }
+            if let Some(output) = display.as_mut() {
+                output.push_key_event(event);
             }
         }
 
