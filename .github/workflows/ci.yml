@@ -46,7 +46,10 @@ jobs:
           fi
           qemu-system-x86_64 --version
 
-      - name: Build RustOS and the BIOS image
+      - name: Build default RustOS without the Ring-3 test probe
+        run: cargo build --release --package rustos --no-default-features
+
+      - name: Build RustOS and the opt-in Ring-3 BIOS image
         run: cargo build --release --package rustos --features ring3-smoke
 
       - name: Test Rust browser, office, VM, and compatibility cores
