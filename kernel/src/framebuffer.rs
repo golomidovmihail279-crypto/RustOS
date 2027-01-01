@@ -1,5 +1,6 @@
 use bootloader_api::info::{FrameBuffer, FrameBufferInfo, PixelFormat};
 use core::fmt::{self, Write};
+use rustos_framebuffer_core::{FramebufferInfo as CoreFramebufferInfo, PixelFormat as CorePixelFormat};
 use rustos_input_core::{Key, KeyEvent};
 use crate::mouse::MouseEvent;
 
@@ -1458,6 +1459,32 @@ fn blend(
     (mix(start.0, end.0), mix(start.1, end.1), mix(start.2, end.2))
 }
 
+fn core_framebuffer_info(info: FrameBufferInfo) -> CoreFramebufferInfo {
+    let pixel_format = match info.pixel_format {
+        PixelFormat::Rgb => CorePixelFormat::Rgb,
+        PixelFormat::Bgr => CorePixelFormat::Bgr,
+        PixelFormat::U8 => CorePixelFormat::U8,
+        PixelFormat::Unknown {
+            red_position,
+            green_position,
+            blue_position,
+        } => CorePixelFormat::Unknown {
+            red_position,
+            green_position,
+            blue_position,
+        },
+        _ => CorePixelFormat::Unsupported,
+    };
+
+    CoreFramebufferInfo {
+        width: info.width,
+        height: info.height,
+        stride: info.stride,
+        bytes_per_pixel: info.bytes_per_pixel,
+        pixel_format,
+    }
+}
+
 fn set_pixel(
     buffer: &mut [u8],
     info: FrameBufferInfo,
@@ -1465,66 +1492,13 @@ fn set_pixel(
     y: usize,
     color: (u8, u8, u8),
 ) {
-    if x >= info.width || y >= info.height {
-        return;
-    }
-
-    let Some(pixel_index) = y
-        .checked_mul(info.stride)
-        .and_then(|row| row.checked_add(x))
-    else {
-        return;
-    };
-
-    let Some(start) = pixel_index.checked_mul(info.bytes_per_pixel) else {
-        return;
-    };
-    let Some(end) = start.checked_add(info.bytes_per_pixel) else {
-        return;
-    };
-    let Some(pixel) = buffer.get_mut(start..end) else {
-        return;
-    };
-
-    match info.pixel_format {
-        PixelFormat::Rgb => {
-            pixel[0] = color.0;
-            pixel[1] = color.1;
-            pixel[2] = color.2;
-        }
-        PixelFormat::Bgr => {
-            pixel[0] = color.2;
-            pixel[1] = color.1;
-            pixel[2] = color.0;
-        }
-        PixelFormat::U8 => {
-            pixel[0] = ((u16::from(color.0) * 77
-                + u16::from(color.1) * 150
-                + u16::from(color.2) * 29)
-                >> 8) as u8;
-        }
-        PixelFormat::Unknown {
-            red_position,
-            green_position,
-            blue_position,
-        } => {
-            pixel.fill(0);
-            write_channel(pixel, red_position, color.0);
-            write_channel(pixel, green_position, color.1);
-            write_channel(pixel, blue_position, color.2);
-        }
-        _ => {}
-    }
-}
-
-fn write_channel(pixel: &mut [u8], bit_position: u8, value: u8) {
-    if bit_position % 8 != 0 {
-        return;
-    }
-
-    if let Some(channel) = pixel.get_mut(usize::from(bit_position / 8)) {
-        *channel = value;
-    }
+    let _ = rustos_framebuffer_core::set_pixel(
+        buffer,
+        core_framebuffer_info(info),
+        x,
+        y,
+        color,
+    );
 }
 
 fn draw_rect(
@@ -1536,14 +1510,15 @@ fn draw_rect(
     height: usize,
     color: (u8, u8, u8),
 ) {
-    let right = x.saturating_add(width).min(info.width);
-    let bottom = y.saturating_add(height).min(info.height);
-
-    for py in y.min(info.height)..bottom {
-        for px in x.min(info.width)..right {
-            set_pixel(buffer, info, px, py, color);
-        }
-    }
+    let _ = rustos_framebuffer_core::fill_rect(
+        buffer,
+        core_framebuffer_info(info),
+        x,
+        y,
+        width,
+        height,
+        color,
+    );
 }
 
 fn draw_glyph(

@@ -15,3 +15,4 @@ rustos-vm-core = { path = "../apps/vm-core" }
 rustos-user-access-core = { path = "../apps/user-access-core" }
 
 rustos-heap-core = { path = "../apps/heap-core" }
+rustos-framebuffer-core = { path = "../apps/framebuffer-core" }
