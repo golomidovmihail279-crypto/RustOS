@@ -297,6 +297,815 @@ impl Write for TextConsole<'_> {
     }
 }
 
+
+
+/// Boot-time facts exposed by the first graphical desktop.
+#[derive(Clone, Copy)]
+pub struct DesktopStats {
+    pub cpu_brand: [u8; 48],
+    pub usable_memory_mib: u64,
+    pub heap_used: usize,
+    pub heap_capacity: usize,
+    pub keyboard_ready: bool,
+    pub cpu_x64: bool,
+    pub cpu_sse2: bool,
+    pub cpu_nx: bool,
+    pub security_wp: bool,
+    pub security_smep: bool,
+    pub security_smap: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DesktopPage {
+    Home,
+    System,
+    Files,
+    Browser,
+    Writer,
+    Terminal,
+}
+
+/// First framebuffer desktop shell.
+///
+/// It provides a rendered home screen, a start menu, and navigable application
+/// windows. Files, browser, and Writer windows are honest status surfaces until
+/// their device and process services exist. The terminal reuses the diagnostic
+/// command loop in the kernel.
+pub struct Desktop<'a> {
+    buffer: &'a mut [u8],
+    info: FrameBufferInfo,
+    stats: DesktopStats,
+    page: DesktopPage,
+    menu_open: bool,
+    menu_selection: usize,
+    terminal_x: usize,
+    terminal_y: usize,
+}
+
+impl<'a> Desktop<'a> {
+    pub fn new(
+        buffer: &'a mut [u8],
+        info: FrameBufferInfo,
+        stats: DesktopStats,
+    ) -> Option<Self> {
+        if info.width < 640
+            || info.height < 480
+            || info.bytes_per_pixel == 0
+            || info.stride < info.width
+            || !supports_format(info)
+        {
+            return None;
+        }
+
+        let required = info
+            .stride
+            .checked_mul(info.bytes_per_pixel)?
+            .checked_mul(info.height)?;
+        if required > buffer.len() || required > info.byte_len {
+            return None;
+        }
+
+        let mut desktop = Self {
+            buffer,
+            info,
+            stats,
+            page: DesktopPage::Home,
+            menu_open: false,
+            menu_selection: 0,
+            terminal_x: 0,
+            terminal_y: 0,
+        };
+        desktop.render();
+        Some(desktop)
+    }
+
+    pub const fn is_terminal(&self) -> bool {
+        matches!(self.page, DesktopPage::Terminal)
+    }
+
+    /// Handles desktop navigation. Returns true when the event belongs to the
+    /// desktop shell and must not be passed to the diagnostic terminal.
+    pub fn handle_key(&mut self, event: KeyEvent) -> bool {
+        if !event.pressed {
+            return !self.is_terminal();
+        }
+
+        if matches!(event.key, Key::Escape) {
+            self.menu_open = false;
+            self.page = DesktopPage::Home;
+            self.render();
+            return true;
+        }
+
+        if self.is_terminal() {
+            return false;
+        }
+
+        if self.menu_open {
+            match event.key {
+                Key::ArrowUp => {
+                    self.menu_selection = self.menu_selection.saturating_add(4) % 5;
+                }
+                Key::ArrowDown => {
+                    self.menu_selection = (self.menu_selection + 1) % 5;
+                }
+                Key::Enter => {
+                    self.open_menu_selection();
+                }
+                Key::Character('s') | Key::Character('S') => {
+                    self.menu_open = false;
+                }
+                _ => {}
+            }
+            self.render();
+            return true;
+        }
+
+        match event.key {
+            Key::Character('s') | Key::Character('S') => {
+                self.menu_open = true;
+                self.menu_selection = 0;
+            }
+            Key::Character('h') | Key::Character('H') => self.page = DesktopPage::Home,
+            Key::Character('1') => self.page = DesktopPage::System,
+            Key::Character('2') => self.page = DesktopPage::Files,
+            Key::Character('3') => self.page = DesktopPage::Browser,
+            Key::Character('4') => self.page = DesktopPage::Writer,
+            Key::Character('5') => {
+                self.page = DesktopPage::Terminal;
+                self.terminal_x = 0;
+                self.terminal_y = 0;
+            }
+            _ => {}
+        }
+
+        self.render();
+        true
+    }
+
+    /// Echoes a key into the terminal window when it is open.
+    pub fn push_key_event(&mut self, event: KeyEvent) {
+        if !self.is_terminal() || !event.pressed {
+            return;
+        }
+
+        match event.key {
+            Key::Character(character) => self.terminal_put_character(character),
+            Key::Enter => self.terminal_put_character('\n'),
+            Key::Backspace => self.terminal_backspace(),
+            Key::Tab => {
+                for _ in 0..4 {
+                    self.terminal_put_character(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Clears terminal output without hiding the desktop window.
+    pub fn clear(&mut self) {
+        if self.is_terminal() {
+            self.render_terminal_body();
+        } else {
+            self.render();
+        }
+    }
+
+    fn open_menu_selection(&mut self) {
+        self.page = match self.menu_selection {
+            0 => DesktopPage::System,
+            1 => DesktopPage::Files,
+            2 => DesktopPage::Browser,
+            3 => DesktopPage::Writer,
+            _ => DesktopPage::Terminal,
+        };
+        self.menu_open = false;
+        if self.is_terminal() {
+            self.terminal_x = 0;
+            self.terminal_y = 0;
+        }
+    }
+
+    fn render(&mut self) {
+        self.draw_wallpaper();
+        self.draw_top_bar();
+        self.draw_dock();
+        self.draw_taskbar();
+
+        match self.page {
+            DesktopPage::Home => self.draw_home(),
+            DesktopPage::System => self.draw_system_window(),
+            DesktopPage::Files => self.draw_status_window(
+                "FILE MANAGER",
+                "STORAGE DRIVER NOT AVAILABLE",
+                "THE FAT32 READER CORE IS PRESENT, BUT NO PHYSICAL DISK DRIVER",
+                "OR MOUNTED FILESYSTEM IS CONNECTED YET.",
+                "INTERNAL DISKS ARE NOT MODIFIED BY THIS PREVIEW.",
+            ),
+            DesktopPage::Browser => self.draw_status_window(
+                "RUSTOS BROWSER",
+                "BROWSER CORE: EARLY DEVELOPMENT",
+                "HTML TOKENIZER AND BASIC DOCUMENT MODEL TESTS EXIST.",
+                "NETWORK, TCP/IP, TLS, PAGE RENDERING AND TABS ARE NOT READY.",
+                "THIS WINDOW IS A STATUS VIEW, NOT A WORKING WEB BROWSER.",
+            ),
+            DesktopPage::Writer => self.draw_status_window(
+                "RUSTOS WRITER",
+                "DOCUMENT CORE: AVAILABLE FOR TESTING",
+                "TEXT MODEL, EDIT OPERATIONS AND PAGE LAYOUT CORE EXIST.",
+                "GRAPHICAL EDITOR, FILE ACCESS AND DOCX/ODT SUPPORT ARE NOT READY.",
+                "THIS WINDOW IS A STATUS VIEW, NOT A FINISHED OFFICE APP.",
+            ),
+            DesktopPage::Terminal => self.draw_terminal_window(),
+        }
+
+        if self.menu_open {
+            self.draw_start_menu();
+        }
+    }
+
+    fn draw_wallpaper(&mut self) {
+        for y in 0..self.info.height {
+            let amount = (y.saturating_mul(255) / self.info.height.max(1)) as u16;
+            let color = blend((8, 18, 35), (17, 43, 68), amount);
+            draw_rect(self.buffer, self.info, 0, y, self.info.width, 1, color);
+        }
+
+        let w = self.info.width;
+        let h = self.info.height;
+        draw_rect(
+            self.buffer,
+            self.info,
+            w.saturating_mul(2) / 3,
+            h.saturating_mul(2) / 3,
+            w / 3,
+            h / 3,
+            (14, 34, 58),
+        );
+        draw_rect(
+            self.buffer,
+            self.info,
+            w.saturating_mul(3) / 4,
+            h.saturating_mul(3) / 4,
+            w / 4,
+            h / 4,
+            (19, 51, 79),
+        );
+        draw_rect(
+            self.buffer,
+            self.info,
+            w.saturating_mul(5) / 6,
+            h.saturating_mul(5) / 6,
+            w / 6,
+            h / 6,
+            (24, 62, 94),
+        );
+    }
+
+    fn draw_top_bar(&mut self) {
+        draw_rect(self.buffer, self.info, 0, 0, self.info.width, 34, (5, 12, 24));
+        draw_text(self.buffer, self.info, 18, 10, "RUSTOS", 2, (102, 202, 255));
+        draw_text(
+            self.buffer,
+            self.info,
+            116,
+            13,
+            "CORE 2 DEVELOPMENT PREVIEW",
+            1,
+            (170, 190, 211),
+        );
+        draw_text(
+            self.buffer,
+            self.info,
+            self.info.width.saturating_sub(148),
+            13,
+            "BUILD 0.1",
+            1,
+            (135, 165, 190),
+        );
+    }
+
+    fn draw_dock(&mut self) {
+        let x = 12;
+        let y = 52;
+        let width = 58;
+        let height = self.info.height.saturating_sub(112);
+        draw_rect(self.buffer, self.info, x, y, width, height, (8, 17, 31));
+
+        let entries = [
+            (b'H', "HOME"),
+            (b'1', "SYSTEM"),
+            (b'2', "FILES"),
+            (b'3', "WEB"),
+            (b'4', "WRITE"),
+            (b'5', "TERM"),
+        ];
+
+        for (index, (letter, label)) in entries.iter().enumerate() {
+            let top = y + 12 + index * 64;
+            if top + 50 >= self.info.height.saturating_sub(48) {
+                break;
+            }
+            let active = match index {
+                0 => self.page == DesktopPage::Home,
+                1 => self.page == DesktopPage::System,
+                2 => self.page == DesktopPage::Files,
+                3 => self.page == DesktopPage::Browser,
+                4 => self.page == DesktopPage::Writer,
+                _ => self.page == DesktopPage::Terminal,
+            };
+            let bg = if active { (28, 91, 137) } else { (18, 35, 55) };
+            draw_rect(self.buffer, self.info, x + 7, top, 44, 44, bg);
+            if let Some(rows) = glyph(*letter) {
+                draw_glyph(self.buffer, self.info, x + 20, top + 12, 2, rows, (224, 240, 255));
+            }
+            draw_text(self.buffer, self.info, x + 8, top + 47, label, 1, (160, 185, 207));
+        }
+    }
+
+    fn draw_taskbar(&mut self) {
+        let y = self.info.height.saturating_sub(42);
+        draw_rect(self.buffer, self.info, 0, y, self.info.width, 42, (5, 12, 24));
+        draw_rect(self.buffer, self.info, 12, y + 7, 86, 28, (23, 80, 121));
+        draw_text(self.buffer, self.info, 28, y + 17, "START [S]", 1, (242, 248, 255));
+        draw_text(
+            self.buffer,
+            self.info,
+            116,
+            y + 17,
+            "1 SYSTEM   2 FILES   3 BROWSER   4 WRITER   5 TERMINAL",
+            1,
+            (160, 184, 207),
+        );
+        draw_text(
+            self.buffer,
+            self.info,
+            self.info.width.saturating_sub(110),
+            y + 17,
+            "ESC HOME",
+            1,
+            (136, 165, 191),
+        );
+    }
+
+    fn window_bounds(&self) -> (usize, usize, usize, usize) {
+        let x = 86;
+        let y = 54;
+        let width = self.info.width.saturating_sub(x + 24);
+        let height = self.info.height.saturating_sub(y + 108);
+        (x, y, width, height)
+    }
+
+    fn draw_window_frame(&mut self, title: &str) -> (usize, usize, usize, usize) {
+        let (x, y, width, height) = self.window_bounds();
+        draw_rect(self.buffer, self.info, x + 5, y + 6, width, height, (3, 8, 16));
+        draw_rect(self.buffer, self.info, x, y, width, height, (18, 31, 48));
+        draw_rect(self.buffer, self.info, x, y, width, 34, (10, 23, 39));
+        draw_rect(self.buffer, self.info, x, y, width, 2, (57, 153, 207));
+        draw_text(self.buffer, self.info, x + 18, y + 13, title, 1, (227, 239, 251));
+        draw_text(
+            self.buffer,
+            self.info,
+            x + width.saturating_sub(52),
+            y + 13,
+            "[ESC]",
+            1,
+            (145, 177, 201),
+        );
+        (x, y, width, height)
+    }
+
+    fn draw_home(&mut self) {
+        let (x, y, width, height) = self.draw_window_frame("RUSTOS DESKTOP");
+        draw_text(self.buffer, self.info, x + 28, y + 64, "WELCOME TO RUSTOS", 3, (111, 204, 255));
+        draw_text(
+            self.buffer,
+            self.info,
+            x + 30,
+            y + 104,
+            "A RUST-NATIVE SYSTEM FOR THE ASUS X51RL",
+            1,
+            (187, 210, 230),
+        );
+        draw_rect(self.buffer, self.info, x + 30, y + 128, width.saturating_sub(60), 2, (43, 111, 157));
+        draw_text(
+            self.buffer,
+            self.info,
+            x + 30,
+            y + 148,
+            "OPEN AN APP WITH THE NUMBER KEYS OR USE START [S].",
+            1,
+            (166, 192, 214),
+        );
+
+        let card_x = x + 28;
+        let card_y = y + 184;
+        let gap = 12;
+        let card_width = width.saturating_sub(80) / 3;
+        let card_height = 62;
+        let cards = [
+            ("1  SYSTEM", "HARDWARE AND MEMORY"),
+            ("2  FILES", "STORAGE STATUS"),
+            ("3  BROWSER", "NETWORK STATUS"),
+            ("4  WRITER", "DOCUMENT CORE"),
+            ("5  TERMINAL", "DIAGNOSTIC COMMANDS"),
+            ("S  START MENU", "APP LAUNCHER"),
+        ];
+
+        for (index, (title, subtitle)) in cards.iter().enumerate() {
+            let column = index % 3;
+            let row = index / 3;
+            let left = card_x + column * (card_width + gap);
+            let top = card_y + row * (card_height + 12);
+            draw_rect(self.buffer, self.info, left, top, card_width, card_height, (23, 44, 66));
+            draw_rect(self.buffer, self.info, left, top, 3, card_height, (55, 153, 210));
+            draw_text(self.buffer, self.info, left + 12, top + 15, title, 1, (229, 241, 252));
+            draw_text(self.buffer, self.info, left + 12, top + 37, subtitle, 1, (148, 181, 207));
+        }
+
+        draw_text(
+            self.buffer,
+            self.info,
+            x + 30,
+            y + height.saturating_sub(28),
+            "EXPERIMENTAL PREVIEW - NOT A DAILY-USE OS",
+            1,
+            (238, 190, 117),
+        );
+    }
+
+    fn draw_system_window(&mut self) {
+        let (x, y, width, _height) = self.draw_window_frame("SYSTEM INFORMATION");
+        let text_x = x + 28;
+        let mut line_y = y + 62;
+        draw_text(self.buffer, self.info, text_x, line_y, "HARDWARE OVERVIEW", 2, (107, 198, 250));
+        line_y += 34;
+
+        let brand = core::str::from_utf8(&self.stats.cpu_brand)
+            .unwrap_or("UNKNOWN CPU")
+            .trim_matches('\0')
+            .trim();
+        draw_text(self.buffer, self.info, text_x, line_y, "CPU:", 1, (143, 176, 202));
+        draw_text(self.buffer, self.info, text_x + 42, line_y, brand, 1, (232, 241, 250));
+        line_y += 24;
+
+        draw_text(self.buffer, self.info, text_x, line_y, "ARCH: X86_64", 1, (218, 234, 248));
+        line_y += 22;
+        draw_text(
+            self.buffer,
+            self.info,
+            text_x,
+            line_y,
+            if self.stats.cpu_sse2 { "SSE2: AVAILABLE" } else { "SSE2: MISSING" },
+            1,
+            (218, 234, 248),
+        );
+        line_y += 22;
+        draw_text(
+            self.buffer,
+            self.info,
+            text_x,
+            line_y,
+            if self.stats.cpu_nx { "NX: ENABLED" } else { "NX: NOT AVAILABLE" },
+            1,
+            (218, 234, 248),
+        );
+        line_y += 22;
+
+        draw_number_line(
+            self.buffer,
+            self.info,
+            text_x,
+            line_y,
+            "USABLE RAM:",
+            self.stats.usable_memory_mib,
+            "MIB",
+            (218, 234, 248),
+        );
+        line_y += 22;
+        draw_number_line(
+            self.buffer,
+            self.info,
+            text_x,
+            line_y,
+            "KERNEL HEAP USED:",
+            self.stats.heap_used as u64,
+            "BYTES",
+            (218, 234, 248),
+        );
+        line_y += 22;
+        draw_number_line(
+            self.buffer,
+            self.info,
+            text_x,
+            line_y,
+            "KERNEL HEAP CAPACITY:",
+            self.stats.heap_capacity as u64,
+            "BYTES",
+            (218, 234, 248),
+        );
+        line_y += 22;
+
+        draw_text(
+            self.buffer,
+            self.info,
+            text_x,
+            line_y,
+            if self.stats.keyboard_ready { "KEYBOARD: PS/2 READY" } else { "KEYBOARD: NOT DETECTED" },
+            1,
+            (218, 234, 248),
+        );
+        line_y += 22;
+        draw_text(
+            self.buffer,
+            self.info,
+            text_x,
+            line_y,
+            if self.stats.security_wp { "SUPERVISOR WRITE-PROTECT: ON" } else { "SUPERVISOR WRITE-PROTECT: OFF" },
+            1,
+            (218, 234, 248),
+        );
+        line_y += 22;
+        draw_text(
+            self.buffer,
+            self.info,
+            text_x,
+            line_y,
+            if self.stats.security_smep { "SMEP: ON" } else { "SMEP: UNSUPPORTED" },
+            1,
+            (218, 234, 248),
+        );
+        line_y += 22;
+        draw_text(
+            self.buffer,
+            self.info,
+            text_x,
+            line_y,
+            if self.stats.security_smap { "SMAP: ON" } else { "SMAP: UNSUPPORTED" },
+            1,
+            (218, 234, 248),
+        );
+
+        if width > 680 {
+            let right_x = x + width / 2;
+            draw_rect(self.buffer, self.info, right_x - 14, y + 54, 1, 250, (40, 73, 99));
+            draw_text(self.buffer, self.info, right_x + 12, y + 62, "BOOT STATUS", 2, (107, 198, 250));
+            draw_text(self.buffer, self.info, right_x + 12, y + 104, "KERNEL: RUNNING", 1, (160, 226, 182));
+            draw_text(self.buffer, self.info, right_x + 12, y + 128, "FRAMEBUFFER: ACTIVE", 1, (160, 226, 182));
+            draw_text(self.buffer, self.info, right_x + 12, y + 152, "PCI SCAN: AVAILABLE", 1, (160, 226, 182));
+            draw_text(self.buffer, self.info, right_x + 12, y + 194, "LIMITATIONS", 1, (238, 190, 117));
+            draw_text(self.buffer, self.info, right_x + 12, y + 218, "NO USER PROCESSES", 1, (218, 234, 248));
+            draw_text(self.buffer, self.info, right_x + 12, y + 242, "NO STORAGE DRIVER", 1, (218, 234, 248));
+            draw_text(self.buffer, self.info, right_x + 12, y + 266, "NO NETWORK DRIVER", 1, (218, 234, 248));
+        }
+    }
+
+    fn draw_status_window(
+        &mut self,
+        title: &str,
+        heading: &str,
+        line_one: &str,
+        line_two: &str,
+        line_three: &str,
+    ) {
+        let (x, y, width, height) = self.draw_window_frame(title);
+        draw_text(self.buffer, self.info, x + 28, y + 68, heading, 2, (108, 198, 250));
+        draw_rect(self.buffer, self.info, x + 28, y + 104, width.saturating_sub(56), 2, (45, 114, 160));
+        draw_text(self.buffer, self.info, x + 28, y + 132, line_one, 1, (213, 230, 245));
+        draw_text(self.buffer, self.info, x + 28, y + 158, line_two, 1, (213, 230, 245));
+        draw_text(self.buffer, self.info, x + 28, y + 184, line_three, 1, (213, 230, 245));
+        draw_text(
+            self.buffer,
+            self.info,
+            x + 28,
+            y + height.saturating_sub(30),
+            "PRESS ESC TO RETURN TO THE DESKTOP",
+            1,
+            (145, 177, 201),
+        );
+    }
+
+    fn draw_terminal_window(&mut self) {
+        let (x, y, width, height) = self.draw_window_frame("TERMINAL - DIAGNOSTICS");
+        draw_text(
+            self.buffer,
+            self.info,
+            x + 20,
+            y + 48,
+            "RUSTOS FIXED-COMMAND SHELL",
+            1,
+            (107, 198, 250),
+        );
+        draw_rect(
+            self.buffer,
+            self.info,
+            x + 14,
+            y + 66,
+            width.saturating_sub(28),
+            height.saturating_sub(82),
+            (5, 11, 19),
+        );
+        self.terminal_x = 0;
+        self.terminal_y = 0;
+        self.terminal_write_raw("READY. TYPE HELP FOR COMMANDS.\n> ");
+    }
+
+    fn render_terminal_body(&mut self) {
+        let (x, y, width, height) = self.window_bounds();
+        draw_rect(
+            self.buffer,
+            self.info,
+            x + 14,
+            y + 66,
+            width.saturating_sub(28),
+            height.saturating_sub(82),
+            (5, 11, 19),
+        );
+        self.terminal_x = 0;
+        self.terminal_y = 0;
+        self.terminal_write_raw("TERMINAL CLEARED.\n> ");
+    }
+
+    fn terminal_origin(&self) -> (usize, usize, usize, usize) {
+        let (x, y, width, height) = self.window_bounds();
+        let left = x + 22;
+        let top = y + 74;
+        let columns = width.saturating_sub(48) / 6;
+        let rows = height.saturating_sub(98) / 8;
+        (left, top, columns.max(1), rows.max(1))
+    }
+
+    fn terminal_write_raw(&mut self, value: &str) {
+        for character in value.chars() {
+            self.terminal_put_character(character);
+        }
+    }
+
+    fn terminal_put_character(&mut self, character: char) {
+        if !self.is_terminal() {
+            return;
+        }
+        let (left, top, columns, rows) = self.terminal_origin();
+
+        match character {
+            '\n' => {
+                self.terminal_x = 0;
+                self.terminal_y = self.terminal_y.saturating_add(1);
+            }
+            '\r' => self.terminal_x = 0,
+            value if value.is_ascii_control() => return,
+            value if value.is_ascii() => {
+                if self.terminal_x >= columns {
+                    self.terminal_x = 0;
+                    self.terminal_y = self.terminal_y.saturating_add(1);
+                }
+                if self.terminal_y >= rows {
+                    self.render_terminal_body();
+                    return;
+                }
+                let px = left + self.terminal_x * 6;
+                let py = top + self.terminal_y * 8;
+                draw_rect(self.buffer, self.info, px, py, 6, 8, (5, 11, 19));
+                let rows = glyph(value as u8).unwrap_or([0; 7]);
+                draw_glyph(self.buffer, self.info, px, py, 1, rows, (225, 237, 248));
+                self.terminal_x += 1;
+                return;
+            }
+            _ => return,
+        }
+
+        if self.terminal_y >= rows {
+            self.render_terminal_body();
+        }
+    }
+
+    fn terminal_backspace(&mut self) {
+        if !self.is_terminal() || self.terminal_x == 0 {
+            return;
+        }
+        self.terminal_x -= 1;
+        let (left, top, _, _) = self.terminal_origin();
+        let px = left + self.terminal_x * 6;
+        let py = top + self.terminal_y * 8;
+        draw_rect(self.buffer, self.info, px, py, 6, 8, (5, 11, 19));
+    }
+
+    fn draw_start_menu(&mut self) {
+        let width = 280;
+        let height = 250;
+        let x = 84;
+        let y = self.info.height.saturating_sub(height + 48);
+        draw_rect(self.buffer, self.info, x + 4, y + 4, width, height, (2, 6, 12));
+        draw_rect(self.buffer, self.info, x, y, width, height, (12, 26, 43));
+        draw_rect(self.buffer, self.info, x, y, width, 3, (61, 164, 220));
+        draw_text(self.buffer, self.info, x + 18, y + 16, "RUSTOS START", 2, (111, 204, 255));
+
+        let entries = ["SYSTEM INFORMATION", "FILE MANAGER", "BROWSER STATUS", "WRITER STATUS", "TERMINAL"];
+        for (index, entry) in entries.iter().enumerate() {
+            let top = y + 52 + index * 34;
+            let selected = index == self.menu_selection;
+            if selected {
+                draw_rect(self.buffer, self.info, x + 10, top - 5, width - 20, 28, (31, 88, 130));
+            }
+            draw_text(
+                self.buffer,
+                self.info,
+                x + 20,
+                top + 3,
+                entry,
+                1,
+                if selected { (255, 255, 255) } else { (185, 207, 226) },
+            );
+        }
+        draw_text(self.buffer, self.info, x + 18, y + height - 19, "UP/DOWN + ENTER", 1, (139, 169, 194));
+    }
+}
+
+impl Write for Desktop<'_> {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        self.terminal_write_raw(value);
+        Ok(())
+    }
+}
+
+fn draw_text(
+    buffer: &mut [u8],
+    info: FrameBufferInfo,
+    mut x: usize,
+    y: usize,
+    value: &str,
+    scale: usize,
+    color: (u8, u8, u8),
+) {
+    for byte in value.bytes() {
+        if x.saturating_add(5 * scale) >= info.width {
+            break;
+        }
+        let rows = glyph(byte).unwrap_or([0; 7]);
+        draw_glyph(buffer, info, x, y, scale, rows, color);
+        x = x.saturating_add(6 * scale);
+    }
+}
+
+fn draw_number_line(
+    buffer: &mut [u8],
+    info: FrameBufferInfo,
+    x: usize,
+    y: usize,
+    label: &str,
+    value: u64,
+    suffix: &str,
+    color: (u8, u8, u8),
+) {
+    draw_text(buffer, info, x, y, label, 1, (143, 176, 202));
+    let value_x = x + label.len() * 6 + 8;
+    draw_number(buffer, info, value_x, y, value, 1, color);
+    draw_text(
+        buffer,
+        info,
+        value_x.saturating_add(decimal_digits(value) * 6 + 8),
+        y,
+        suffix,
+        1,
+        (143, 176, 202),
+    );
+}
+
+fn decimal_digits(mut value: u64) -> usize {
+    let mut count = 1;
+    while value >= 10 {
+        value /= 10;
+        count += 1;
+    }
+    count
+}
+
+fn draw_number(
+    buffer: &mut [u8],
+    info: FrameBufferInfo,
+    mut x: usize,
+    y: usize,
+    mut value: u64,
+    scale: usize,
+    color: (u8, u8, u8),
+) {
+    let mut digits = [0_u8; 20];
+    let mut length = 0;
+    loop {
+        digits[length] = b'0' + (value % 10) as u8;
+        length += 1;
+        value /= 10;
+        if value == 0 || length == digits.len() {
+            break;
+        }
+    }
+    for index in (0..length).rev() {
+        let rows = glyph(digits[index]).unwrap_or([0; 7]);
+        draw_glyph(buffer, info, x, y, scale, rows, color);
+        x = x.saturating_add(6 * scale);
+    }
+}
+
 fn supports_format(info: FrameBufferInfo) -> bool {
     match info.pixel_format {
         PixelFormat::Rgb | PixelFormat::Bgr => info.bytes_per_pixel >= 3,
