@@ -3,7 +3,10 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use raster_pe::{parse_pe, PeArchitecture, PeBaseRelocation, PeError, PeExportTarget, PeImage};
+use raster_pe::{
+    parse_pe, PeArchitecture, PeBaseRelocation, PeError, PeExportTarget, PeImage,
+    PeImportBinding, PeImportSymbol,
+};
 
 /// Upper bound for an image mapped by the early Raster loader.
 pub const MAX_IMAGE_SIZE_BYTES: usize = 128 * 1024 * 1024;
@@ -35,6 +38,7 @@ pub enum LoaderError {
 /// process isolation, Windows API bindings, or entry-point execution.
 pub struct LoadedImage {
     architecture: PeArchitecture,
+    preferred_base: u64,
     load_base: u64,
     entry_point: Option<u64>,
     bytes: Vec<u8>,
@@ -44,6 +48,10 @@ pub struct LoadedImage {
 impl LoadedImage {
     pub const fn architecture(&self) -> PeArchitecture {
         self.architecture
+    }
+
+    pub const fn preferred_base(&self) -> u64 {
+        self.preferred_base
     }
 
     pub const fn load_base(&self) -> u64 {
@@ -172,11 +180,105 @@ pub fn map_pe32_plus(
 
     Ok(LoadedImage {
         architecture: image.architecture,
+        preferred_base: image.image_base,
         load_base,
         entry_point,
         bytes,
         unresolved_import_count,
     })
+}
+
+
+
+/// Errors while resolving a PE image's imports into its Import Address Table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IatBindError {
+    Pe(PeError),
+    Export(ExportResolveError),
+    UnsupportedArchitecture,
+    ImageMismatch,
+    IatOutOfBounds,
+    IatSlotOverlap,
+}
+
+/// Resolves every import and writes its address into the mapped image's IAT.
+///
+/// The operation is transactional: all imports are resolved and every slot is
+/// validated before the first byte is changed. If a DLL or symbol is missing,
+/// the image remains byte-for-byte unchanged and its unresolved import count
+/// remains intact. This is a preparatory loader operation; it does not execute
+/// the resolved code or make the module's address space executable.
+pub fn bind_import_address_table(
+    file: &[u8],
+    image: &mut LoadedImage,
+    catalog: &ModuleCatalog,
+) -> Result<usize, IatBindError> {
+    let pe = parse_pe(file).map_err(IatBindError::Pe)?;
+    if pe.architecture != PeArchitecture::X86_64
+        || image.architecture != PeArchitecture::X86_64
+    {
+        return Err(IatBindError::UnsupportedArchitecture);
+    }
+
+    let expected_entry = if pe.entry_point_rva == 0 {
+        None
+    } else {
+        Some(
+            image
+                .load_base
+                .checked_add(u64::from(pe.entry_point_rva))
+                .ok_or(IatBindError::ImageMismatch)?,
+        )
+    };
+    if pe.image_base != image.preferred_base
+        || u64::from(pe.size_of_image) != image.bytes.len() as u64
+        || expected_entry != image.entry_point
+    {
+        return Err(IatBindError::ImageMismatch);
+    }
+
+    let bindings: Vec<PeImportBinding<'_>> =
+        pe.import_bindings(file).map_err(IatBindError::Pe)?;
+    if bindings.len() != image.unresolved_import_count {
+        return Err(IatBindError::ImageMismatch);
+    }
+
+    let mut patches = Vec::with_capacity(bindings.len());
+    for binding in &bindings {
+        let lookup = match &binding.symbol {
+            PeImportSymbol::Name { name, .. } => ExportLookup::Name(name),
+            PeImportSymbol::Ordinal(ordinal) => ExportLookup::Ordinal(u32::from(*ordinal)),
+        };
+        let resolved = catalog
+            .resolve(binding.dll_name, lookup)
+            .map_err(IatBindError::Export)?;
+        let start = usize::try_from(binding.iat_rva)
+            .map_err(|_| IatBindError::IatOutOfBounds)?;
+        let end = start
+            .checked_add(core::mem::size_of::<u64>())
+            .ok_or(IatBindError::IatOutOfBounds)?;
+        if end > image.bytes.len() || binding.iat_rva % 8 != 0 {
+            return Err(IatBindError::IatOutOfBounds);
+        }
+        if patches.iter().any(|(existing, _): &(usize, u64)| *existing == start) {
+            return Err(IatBindError::IatSlotOverlap);
+        }
+        patches.push((start, resolved.address));
+    }
+
+    for (start, address) in &patches {
+        let end = start
+            .checked_add(core::mem::size_of::<u64>())
+            .ok_or(IatBindError::IatOutOfBounds)?;
+        let slot = image
+            .bytes
+            .get_mut(*start..end)
+            .ok_or(IatBindError::IatOutOfBounds)?;
+        slot.copy_from_slice(&address.to_le_bytes());
+    }
+
+    image.unresolved_import_count = 0;
+    Ok(patches.len())
 }
 
 
@@ -659,6 +761,26 @@ mod tests {
         file
     }
 
+    fn pe_with_import_thunk(thunk_value: u64, imported_name: Option<&[u8]>) -> Vec<u8> {
+        let mut file = valid_pe();
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 8, 0x1100);
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 12, 40);
+
+        // One IMAGE_IMPORT_DESCRIPTOR, followed by its null terminator.
+        put_u32(&mut file, 0x300, 0x1140);
+        put_u32(&mut file, 0x30C, 0x1130);
+        put_u32(&mut file, 0x310, 0x1150);
+        file[0x330..0x33F].copy_from_slice(b"KERNELBASE.dll\0");
+        put_u64(&mut file, 0x340, thunk_value);
+        put_u64(&mut file, 0x348, 0);
+        if let Some(name) = imported_name {
+            put_u16(&mut file, 0x360, 7);
+            file[0x362..0x362 + name.len()].copy_from_slice(name);
+            file[0x362 + name.len()] = 0;
+        }
+        file
+    }
+
     fn pe_with_export(
         name: &[u8],
         target_rva: u32,
@@ -688,6 +810,66 @@ mod tests {
             file[0x360 + forwarder.len()] = 0;
         }
         file
+    }
+
+    #[test]
+    fn binds_named_and_ordinal_imports_into_the_iat_transactionally() {
+        let kernelbase = pe_with_export(b"Sleep", 0x1000, None);
+        let mut catalog = ModuleCatalog::new();
+        catalog
+            .register_module(b"KERNELBASE.dll", &kernelbase, 0x0000_0001_8000_0000)
+            .unwrap();
+
+        let named_file = pe_with_import_thunk(0x1160, Some(b"Sleep"));
+        let mut named_image = map_pe32_plus(&named_file, PREFERRED_BASE).unwrap();
+        assert_eq!(named_image.unresolved_import_count(), 1);
+        assert!(named_image.has_unresolved_imports());
+        assert_eq!(
+            &named_image.bytes()[0x1150..0x1158],
+            &[0_u8; 8]
+        );
+
+        assert_eq!(
+            super::bind_import_address_table(&named_file, &mut named_image, &catalog),
+            Ok(1)
+        );
+        assert_eq!(
+            u64::from_le_bytes(named_image.bytes()[0x1150..0x1158].try_into().unwrap()),
+            0x0000_0001_8000_1000
+        );
+        assert_eq!(named_image.unresolved_import_count(), 0);
+        assert!(!named_image.has_unresolved_imports());
+
+        let ordinal_file = pe_with_import_thunk(0x8000_0000_0000_0001, None);
+        let mut ordinal_image = map_pe32_plus(&ordinal_file, PREFERRED_BASE).unwrap();
+        assert_eq!(
+            super::bind_import_address_table(&ordinal_file, &mut ordinal_image, &catalog),
+            Ok(1)
+        );
+        assert_eq!(
+            u64::from_le_bytes(ordinal_image.bytes()[0x1150..0x1158].try_into().unwrap()),
+            0x0000_0001_8000_1000
+        );
+    }
+
+    #[test]
+    fn failed_import_resolution_does_not_partially_patch_the_iat() {
+        let kernelbase = pe_with_export(b"Beep", 0x1000, None);
+        let mut catalog = ModuleCatalog::new();
+        catalog
+            .register_module(b"KERNELBASE", &kernelbase, 0x0000_0001_8000_0000)
+            .unwrap();
+
+        let file = pe_with_import_thunk(0x1160, Some(b"Sleep"));
+        let mut image = map_pe32_plus(&file, PREFERRED_BASE).unwrap();
+        let before = image.bytes()[0x1150..0x1158].to_vec();
+
+        assert_eq!(
+            super::bind_import_address_table(&file, &mut image, &catalog),
+            Err(super::IatBindError::Export(ExportResolveError::ExportNotFound))
+        );
+        assert_eq!(&image.bytes()[0x1150..0x1158], before.as_slice());
+        assert_eq!(image.unresolved_import_count(), 1);
     }
 
     #[test]
