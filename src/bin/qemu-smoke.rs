@@ -18,6 +18,7 @@ const EXCEPTION_DIAGNOSTICS_MARKER: &str = "RUSTOS_EXCEPTION_DIAGNOSTICS_READY";
 const CPU_MARKER: &str = "RUSTOS_CPU_READY";
 const DOUBLE_FAULT_IST_MARKER: &str = "RUSTOS_DOUBLE_FAULT_IST_READY";
 const KERNEL_STACK_MARKER: &str = "RUSTOS_KERNEL_STACK_READY";
+const USER_GDT_MARKER: &str = "RUSTOS_USER_GDT_READY";
 const ADDRESS_SPACE_MARKER: &str = "RUSTOS_ADDRESS_SPACE_READY";
 const USER_RANGE_MARKER: &str = "RUSTOS_USER_RANGE_READY";
 const USER_PAGE_ACCESS_MARKER: &str = "RUSTOS_USER_PAGE_ACCESS_READY";
@@ -97,6 +98,7 @@ fn main() -> ExitCode {
     let mut double_fault_ist_configuration_ready = false;
     let mut kernel_stack_marker_seen = false;
     let mut kernel_stack_configuration_ready = false;
+    let mut user_gdt_ready = false;
     let mut address_space_marker_seen = false;
     let mut address_space_configuration_ready = false;
     let mut user_range_marker_seen = false;
@@ -190,6 +192,11 @@ fn main() -> ExitCode {
                             && line.contains("guard pages unmapped: true")
                             && line.contains("canary intact and corruption detected: true");
                 }
+                if line.contains(USER_GDT_MARKER) {
+                    user_gdt_ready = line.contains("code=0x1b")
+                        && line.contains("data=0x23")
+                        && line.contains("rsp0=0x");
+                }
                 if line.contains(ADDRESS_SPACE_MARKER) {
                     address_space_marker_seen = true;
                 }
@@ -279,6 +286,7 @@ fn main() -> ExitCode {
         && double_fault_ist_configuration_ready
         && kernel_stack_marker_seen
         && kernel_stack_configuration_ready
+        && user_gdt_ready
         && address_space_marker_seen
         && address_space_configuration_ready
         && user_range_marker_seen
@@ -290,7 +298,7 @@ fn main() -> ExitCode {
         && gpu_ready
         && desktop_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt, PCI inventory, PCI graphics-adapter inventory, and framebuffer desktop test: PASSED");
+        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt, PCI inventory, PCI graphics-adapter inventory, ring-3 GDT selectors, TSS RSP0 stack, and framebuffer desktop test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
