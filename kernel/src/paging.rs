@@ -365,6 +365,101 @@ impl ProcessAddressSpace {
         )
     }
 
+    /// Copies bytes from a mapped user buffer into a kernel-owned slice.
+    ///
+    /// Interrupts are disabled and this address space is active for the whole
+    /// validation-and-copy sequence. This is safe only while RustOS remains
+    /// single-CPU and all page-table mutations are serialized through the
+    /// kernel; SMP requires address-space locks and TLB shootdown coordination.
+    /// The caller must pass the actual SMAP state enabled by the kernel.
+    pub fn copy_from_user(
+        &self,
+        physical_memory_offset: u64,
+        address: u64,
+        destination: &mut [u8],
+        smap_enabled: bool,
+    ) -> Result<(), UserAccessError> {
+        if destination.is_empty() {
+            return Ok(());
+        }
+
+        let length = u64::try_from(destination.len())
+            .map_err(|_| UserAccessError::AddressOverflow)?;
+        let _activation = self.activate();
+        self.validate_user_buffer_access(
+            physical_memory_offset,
+            address,
+            length,
+            UserAccess::Read,
+        )?;
+
+        if smap_enabled {
+            // SAFETY: the CPU advertised SMAP and kernel initialization enabled it.
+            unsafe { core::arch::asm!("stac", options(nostack)) };
+        }
+
+        let source = address as *const u8;
+        for (index, output) in destination.iter_mut().enumerate() {
+            // SAFETY: every source page was validated as present, user-readable,
+            // and non-W+X; interrupts are disabled so the uniprocessor kernel
+            // cannot change the mapping before this bounded copy finishes.
+            *output = unsafe { source.add(index).read_volatile() };
+        }
+
+        if smap_enabled {
+            // SAFETY: paired with STAC above; restore supervisor access policy.
+            unsafe { core::arch::asm!("clac", options(nostack)) };
+        }
+
+        Ok(())
+    }
+
+    /// Copies bytes from a kernel-owned slice into a mapped user buffer.
+    ///
+    /// The same single-CPU and page-table serialization constraints as
+    /// copy_from_user apply. The source slice is a normal Rust reference;
+    /// the destination is validated before any user page is written.
+    pub fn copy_to_user(
+        &self,
+        physical_memory_offset: u64,
+        address: u64,
+        source: &[u8],
+        smap_enabled: bool,
+    ) -> Result<(), UserAccessError> {
+        if source.is_empty() {
+            return Ok(());
+        }
+
+        let length = u64::try_from(source.len())
+            .map_err(|_| UserAccessError::AddressOverflow)?;
+        let _activation = self.activate();
+        self.validate_user_buffer_access(
+            physical_memory_offset,
+            address,
+            length,
+            UserAccess::Write,
+        )?;
+
+        if smap_enabled {
+            // SAFETY: the CPU advertised SMAP and kernel initialization enabled it.
+            unsafe { core::arch::asm!("stac", options(nostack)) };
+        }
+
+        let destination = address as *mut u8;
+        for (index, input) in source.iter().enumerate() {
+            // SAFETY: every destination page was validated as present,
+            // user-writable, and non-W+X; interrupts remain disabled for the copy.
+            unsafe { destination.add(index).write_volatile(*input) };
+        }
+
+        if smap_enabled {
+            // SAFETY: paired with STAC above; restore supervisor access policy.
+            unsafe { core::arch::asm!("clac", options(nostack)) };
+        }
+
+        Ok(())
+    }
+
     /// Confirms shared kernel PML4 entries are supervisor-only. Lower-level
     /// entries still enforce their own permissions if a user region is added
     /// beneath a PML4 entry that also contains kernel mappings.

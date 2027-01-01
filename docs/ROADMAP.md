@@ -30,7 +30,9 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Enforce W^X across every kernel and user mapping through one page-permission API
 - [x] Create a separate PML4 root with supervisor-only shared kernel mappings and a private lower-half user mapping; verify CR3 switching, kernel PML4 permissions, and restoration in QEMU
 - [x] Add a no_std user-buffer range validator with process bounds, null/zero-length rejection, overflow checks, and kernel-range exclusion
-- [ ] Add ring-3 entry, per-process address-space ownership, page-by-page permission checks, SMEP/SMAP-aware user-copy routines, and strict syscall validation
+- [x] Add page-by-page effective page-table permission checks, including upper-level restrictions and huge-page mappings
+- [x] Add interrupt-serialized, SMAP-aware copy_from_user/copy_to_user helpers with QEMU positive and negative probes (single-CPU only)
+- [ ] Add ring-3 entry, per-process address-space ownership/lifetime, SMP-safe page-table synchronization, and strict syscall validation
 - [ ] Audit every unsafe block and low-level CPU instruction; document its invariants
 - [ ] Add fuzzing for parsers, filesystem metadata, image loader, and system-call input
 - [ ] Add signed boot/update manifests and rollback protection where the boot platform permits
@@ -48,7 +50,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Map, read/write, unmap, and recycle one kernel-owned 4-KiB page with TLB invalidation
 - [x] Add a no_std address-space region core with fixed-capacity first-fit allocation, overlap checks, guard reservations, and W^X permission validation
 - [x] Connect the address-space region manager to active kernel page-table operations; allocate/release supervisor pages with physical frames and NX permissions
-- [ ] Add private address spaces, CR3 switching, page-fault handling, and safe user/kernel page permissions
+- [x] Create and QEMU-test a separate PML4 root with supervisor-only shared kernel mappings and a private user probe page
+- [ ] Add per-process address-space ownership/destruction, general user-page mapping, page-fault handling, and SMP-safe permission enforcement
 - [ ] Complete virtual-memory management: address spaces, page faults, general mapping APIs, and user mappings
 - [x] Basic interrupt descriptor table and common exception handlers
 - [x] PIT timer at 100 Hz on the legacy 8259 PIC
