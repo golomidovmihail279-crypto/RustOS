@@ -28,7 +28,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Add a dedicated 16-KiB double-fault interrupt stack through the TSS/IST, allocated as writable/NX VM pages with unmapped guard pages on both sides
 - [x] Add a VM-backed 32-KiB kernel task stack allocator with unmapped guard pages and a canary check, including a boot-time corruption-detection test
 - [x] Add ring-3 GDT code/data descriptors and configure TSS.RSP0 to the guarded kernel task stack; verify selector RPL values and the stack address in QEMU
-- [x] Add an opt-in (`ring3-smoke`) controlled IRETQ ring-3 test with a user RX INT3 page, RW/NX stack, unmapped guard page, and QEMU verification that the breakpoint handler runs through TSS.RSP0; default boot keeps the desktop active
+- [x] Add an opt-in (`ring3-smoke`) controlled IRETQ ring-3 test with an RX user-code page, RW/NX stack, and unmapped guard; QEMU verifies a test-only INT 0x80 gate returns to user mode before the final INT3 trap through TSS.RSP0. This does not implement a syscall ABI or service dispatcher.
 - [ ] Add live stack-canary checks on context switches and guarded user stacks
 - [ ] Enforce W^X across every kernel and user mapping through one page-permission API
 - [x] Create a separate PML4 root with supervisor-only shared kernel mappings and a private lower-half user mapping; verify CR3 switching, kernel PML4 permissions, and restoration in QEMU
