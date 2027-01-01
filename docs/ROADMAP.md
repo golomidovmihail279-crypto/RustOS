@@ -26,14 +26,16 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Enable supervisor write-protect (CR0.WP) before kernel allocations
 - [x] Enable SMEP and SMAP when the CPU advertises support
 - [x] Add a dedicated 16-KiB double-fault interrupt stack through the TSS/IST, allocated as writable/NX VM pages with unmapped guard pages on both sides
-- [x] Add a VM-backed 32-KiB kernel task stack allocator with unmapped guard pages and a canary check, including a boot-time corruption-detection test (reserved for future tasks; not yet used by context switching)
+- [x] Add a VM-backed 32-KiB kernel task stack allocator with unmapped guard pages and a canary check, including a boot-time corruption-detection test
+- [x] Add ring-3 GDT code/data descriptors and configure TSS.RSP0 to the guarded kernel task stack; verify selector RPL values and the stack address in QEMU
 - [ ] Add live stack-canary checks on context switches and guarded user stacks
 - [ ] Enforce W^X across every kernel and user mapping through one page-permission API
 - [x] Create a separate PML4 root with supervisor-only shared kernel mappings and a private lower-half user mapping; verify CR3 switching, kernel PML4 permissions, and restoration in QEMU
 - [x] Add a no_std user-buffer range validator with process bounds, null/zero-length rejection, overflow checks, and kernel-range exclusion
 - [x] Add page-by-page effective page-table permission checks, including upper-level restrictions and huge-page mappings
 - [x] Add interrupt-serialized, SMAP-aware copy_from_user/copy_to_user helpers with QEMU positive and negative probes (single-CPU only)
-- [ ] Add ring-3 entry, per-process address-space ownership/lifetime, SMP-safe page-table synchronization, and strict syscall validation
+- [ ] Add a verified IRETQ/SYSRET ring-3 entry path, executable user-code/user-stack mappings, per-thread kernel stacks and RSP0 switching, and a minimal syscall entry/return path
+- [ ] Add per-process address-space ownership/lifetime, SMP-safe page-table synchronization, and strict syscall validation
 - [ ] Audit every unsafe block and low-level CPU instruction; document its invariants
 - [ ] Add fuzzing for parsers, filesystem metadata, image loader, and system-call input
 - [ ] Add signed boot/update manifests and rollback protection where the boot platform permits
