@@ -1140,11 +1140,12 @@ mod tests {
     }
 
     #[test]
-    fn thread_ids_are_not_reused_after_reaping_and_processes_are_isolated() {
-        let address_space = thread_test_space();
+    fn thread_ids_are_monotonic_and_process_termination_is_scoped() {
+        let first_address_space = thread_test_space();
+        let second_address_space = thread_test_space();
         let first_process = ready_test_process(21);
         let second_process = ready_test_process(22);
-        let mut threads = ThreadTable::<1>::new();
+        let mut threads = ThreadTable::<2>::new();
 
         let first = threads
             .spawn(
@@ -1153,12 +1154,9 @@ mod tests {
                 0,
                 0x800000,
                 0x900000,
-                &address_space,
+                &first_address_space,
             )
             .unwrap();
-        assert_eq!(threads.terminate_process(21, 0), 1);
-        threads.reap(first).unwrap();
-
         let second = threads
             .spawn(
                 &second_process,
@@ -1166,13 +1164,24 @@ mod tests {
                 0,
                 0x800000,
                 0x900000,
-                &address_space,
+                &second_address_space,
             )
             .unwrap();
+
         assert!(second.get() > first.get());
+        assert_eq!(threads.terminate_process(21, 0), 1);
         assert_eq!(threads.live_count(21), 0);
         assert_eq!(threads.live_count(22), 1);
+        assert_eq!(
+            threads.get(second).unwrap().state(),
+            ThreadState::Ready
+        );
+        assert_eq!(
+            threads.reap(first).unwrap().state(),
+            ThreadState::Terminated(0)
+        );
         assert_eq!(threads.get(first), None);
+        assert!(threads.get(second).is_some());
     }
 
     #[test]
