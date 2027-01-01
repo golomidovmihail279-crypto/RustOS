@@ -25,6 +25,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - A standalone no_std capability policy core with opaque generation handles bound to principals, per-resource permissions, subset-only cross-principal delegation, stale-handle rejection, per-process revocation, and resource-wide revocation. The task scheduling policy maps non-reused TaskIds to security principals and revokes task-owned capabilities on its explicit termination path. Kernel syscall and service integration is still pending.
 - Initial no_std Rust document model, UTF-8 text editing, and approximate Writer page pagination.
 - A no_std framebuffer core with clipped, row-oriented pixel fills and unit tests for RGB, BGR, indexed, custom channel layouts, clipping, and malformed buffers.
+- Raster's initial no_std NT policy core: fixed-capacity generation-checked object handles, process lifecycle transitions, and bounded user virtual-memory region descriptors with W^X and guard-page checks. These are policy models, not wired kernel objects or runnable Windows processes.
 - GitHub Actions build, unit-test, and QEMU boot-test workflow.
 
 ## Security status
@@ -60,13 +61,13 @@ Run the automated boot check (QEMU must be installed):
 
 Run unit tests for the browser, office, input, and Raster PE-parser foundations:
 
-    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-vm-core --package rustos-security-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package raster-pe --package raster-loader
+    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-vm-core --package rustos-security-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package raster-pe --package raster-loader --package raster-nt
 
 GitHub Actions runs the build, tests, and QEMU check on pushes and pull requests. A successful run uploads the BIOS image as a short-lived workflow artifact.
 
-## Planned: Raster
+## Raster compatibility runtime
 
-Raster is the planned Rust-native Windows compatibility runtime for selected Windows applications and games. It will not embed Proton or Wine and will not depend on Linux. The first target is simple x86_64 console programs, followed by basic GUI applications; older games are a later milestone. Raster is in early development: its safe PE32/PE32+ parser inspects headers, sections, imports, exports, forwarded exports, and base-relocation entries. An early Rust PE32+ image mapper copies sections into a bounded buffer and applies DIR64 relocations; it does not resolve Windows APIs or execute programs. See [docs/RASTER.md](docs/RASTER.md).
+Raster is RustOS's Rust-native Windows compatibility layer, inspired by the role Proton Experimental plays for Windows games on Linux. It is not a Proton/Wine port and does not depend on Linux: Raster and its supported Windows API implementations are written in Rust for RustOS. Current foundations include safe PE32/PE32+ inspection, bounded PE32+ image mapping, and a no_std NT policy core for generation-checked handles, process lifecycle transitions, and W^X-checked user address-space metadata. Raster is not yet able to launch Windows programs: kernel process isolation, ring-3 execution, import resolution, implemented Win32/NT APIs, files, graphics, audio, and networking remain incomplete. See [docs/RASTER.md](docs/RASTER.md).
 
 ## Current limitations
 
