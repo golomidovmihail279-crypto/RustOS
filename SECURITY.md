@@ -15,6 +15,7 @@ No security control is considered complete until it has an implementation, negat
 - SMEP and SMAP are enabled when reported by CPUID. They are optional because the first hardware target is an older x86_64 laptop.
 - The VM policy rejects writable+executable regions. Kernel data mappings use NX; guard pages remain unmapped.
 - The QEMU smoke test requires the NX and write-protect indicators to be present in the serial boot log.
+- The kernel installs a dedicated 16-KiB double-fault stack through the x86_64 TSS/IST and checks that setup during QEMU boot.
 - The standalone rustos-security-core crate provides a fixed-capacity capability table with opaque generation handles bound to a specific principal, per-resource rights, subset-only cross-principal delegation, per-process revocation, and resource-wide revocation. This policy core is tested but is not yet connected to kernel system calls, files, or devices.
 
 These protections reduce memory-corruption impact. They do not prove the absence of bugs, and they do not isolate applications because user-mode processes do not exist yet.
@@ -29,7 +30,7 @@ These protections reduce memory-corruption impact. They do not prove the absence
 
 ### Kernel and memory
 - Maintain W^X for every mapping, keep kernel pages supervisor-only, and avoid writable aliases to executable pages.
-- Add isolated address spaces, user/supervisor permissions, guarded kernel and user stacks, stack canaries, and a dedicated double-fault stack.
+- Add isolated address spaces, user/supervisor permissions, guarded kernel and user stacks, and stack canaries.
 - Use SMEP/SMAP when available. Any future user-memory access must use narrow, audited STAC/CLAC or equivalent helpers, with bounds and overflow checks.
 - Validate every system-call number, pointer, length, handle, and state transition. Never trust user pointers or copy unbounded data into kernel memory.
 - Keep the number of unsafe blocks small; document safety invariants and review each new unsafe block.

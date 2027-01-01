@@ -14,7 +14,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - COM1 serial diagnostics, usable-memory-map reporting, a tested Rust 4-KiB physical frame allocator, a coalescing free-list heap with an external-region registration API, an initial page-table mapper, and a boot-time 256-KiB virtual heap extension backed by 64 physical frames. QEMU verifies that simultaneous allocations use both heap regions and can be freed and reused. The kernel also includes a fixed-capacity Rust task scheduling policy core and a read-only FAT32 core behind a block-device interface.
 - Simple startup splash drawn through the bootloader framebuffer.
 - Read-only PCI device enumeration.
-- Basic IDT exception handlers, legacy 8259 PIC remapping, and a 100 Hz PIT timer.
+- Basic IDT exception handlers, a dedicated 16-KiB TSS/IST stack for double faults, legacy 8259 PIC remapping, and a 100 Hz PIT timer.
 - PS/2 keyboard IRQ input using a bounded lock-free scancode queue; the kernel idles with `sti; hlt`.
 - QEMU launcher and Rust-based QEMU smoke test that validates boot, keyboard-controller initialization, reusable heap, physical frame map, a real 4-KiB virtual-to-physical mapping with read/write verification, and PIT interrupt.
 - Initial no_std Rust HTML tokenizer with unit tests.

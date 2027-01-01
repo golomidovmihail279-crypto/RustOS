@@ -33,7 +33,9 @@ pub fn init(keyboard_enabled: bool) {
         idt.breakpoint.set_handler_fn(breakpoint_handler);
         idt.invalid_opcode.set_handler_fn(fatal_exception);
         idt.device_not_available.set_handler_fn(fatal_exception);
-        idt.double_fault.set_handler_fn(double_fault_handler);
+        idt.double_fault
+            .set_handler_fn(double_fault_handler)
+            .set_stack_index(crate::gdt::DOUBLE_FAULT_IST_INDEX);
         idt.invalid_tss.set_handler_fn(fatal_exception_with_code);
         idt.segment_not_present.set_handler_fn(fatal_exception_with_code);
         idt.stack_segment_fault.set_handler_fn(fatal_exception_with_code);

@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod framebuffer;
+mod gdt;
 mod interrupts;
 mod keyboard;
 mod memory;
@@ -197,6 +198,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     };
 
     let keyboard_ready = keyboard::enable_controller();
+    gdt::init();
     interrupts::init(keyboard_ready);
 
     let mut uart = serial();
@@ -216,6 +218,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             security_features.smap
         );
         let _ = writeln!(output, "RUSTOS_SECURITY_READY");
+        let _ = writeln!(output, "Double-fault IST: {} bytes, slot {}", gdt::double_fault_stack_size(), gdt::double_fault_ist_index());
+        let _ = writeln!(output, "RUSTOS_DOUBLE_FAULT_IST_READY");
         let _ = writeln!(output, "Architecture: x86_64");
         let _ = writeln!(output, "Boot path: Legacy BIOS");
         let _ = writeln!(
