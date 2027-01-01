@@ -26,8 +26,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Enable bootloader physical-memory mapping and construct an OffsetPageTable
 - [x] Map, read/write, unmap, and recycle one kernel-owned 4-KiB page with TLB invalidation
 - [x] Add a no_std address-space region core with fixed-capacity first-fit allocation, overlap checks, guard reservations, and W^X permission validation
-- [ ] Connect the address-space region manager to kernel page-table operations
-- [ ] Add address-space switching, page-fault handling, and user/kernel page permissions
+- [x] Connect the address-space region manager to active kernel page-table operations; allocate/release supervisor pages with physical frames and NX permissions
+- [ ] Add private address spaces, CR3 switching, page-fault handling, and safe user/kernel page permissions
 - [ ] Complete virtual-memory management: address spaces, page faults, general mapping APIs, and user mappings
 - [x] Basic interrupt descriptor table and common exception handlers
 - [x] PIT timer at 100 Hz on the legacy 8259 PIC
@@ -40,7 +40,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Tested no_std free-list heap allocator with split, free, coalescing, and reuse
 - [x] Add an allocator API for registering additional writable mapped memory regions
 - [x] Map 64 physical frames into a dedicated virtual range and register a 256-KiB heap extension at boot; verify cross-region allocation and reuse in QEMU
-- [ ] Paging and virtual memory management
+- [ ] Complete virtual-memory management: private address spaces, demand paging, and user mappings
 - [ ] Block-device interface
 - [x] Read-only no_std FAT32 parser core with 8.3 lookup and bounded file reads
 - [ ] Long-file-name support, partition discovery, FAT32 writes, and physical storage controller driver

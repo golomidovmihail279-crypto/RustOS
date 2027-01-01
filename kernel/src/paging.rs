@@ -29,6 +29,10 @@ pub enum PagingError {
     AddressOverflow,
     PageAlreadyMapped,
     RollbackFailed,
+    NoExecuteUnsupported,
+    InvalidPagePermissions,
+    UserMappingUnsupported,
+    RegionTooLargeToReclaim,
 }
 
 /// Adapts the validated RustOS physical-frame source to x86_64's mapper API.
@@ -71,6 +75,7 @@ pub fn initialize(
     physical_memory_offset: u64,
     frame_allocator: &mut RustOsFrameAllocator<'_>,
 ) -> Result<(), PagingError> {
+    enable_no_execute()?;
     let mut mapper = active_mapper(physical_memory_offset);
 
     let probe_page = Page::<Size4KiB>::containing_address(VirtAddr::new(
@@ -98,7 +103,9 @@ pub fn initialize(
         mapper.map_to(
             probe_page,
             target_frame,
-            PageTableFlags::PRESENT | PageTableFlags::WRITABLE,
+            PageTableFlags::PRESENT
+                | PageTableFlags::WRITABLE
+                | PageTableFlags::NO_EXECUTE,
             &mut adapter,
         )
     }
@@ -153,6 +160,131 @@ pub fn initialize(
 }
 
 
+
+/// Enables the architectural NX bit before any non-executable mappings are installed.
+fn enable_no_execute() -> Result<(), PagingError> {
+    use core::arch::x86_64::__cpuid;
+
+    let max_extended_leaf = unsafe { __cpuid(0x8000_0000) }.eax;
+    if max_extended_leaf < 0x8000_0001 {
+        return Err(PagingError::NoExecuteUnsupported);
+    }
+
+    let features = unsafe { __cpuid(0x8000_0001) };
+    if features.edx & (1 << 20) == 0 {
+        return Err(PagingError::NoExecuteUnsupported);
+    }
+
+    let low: u32;
+    let high: u32;
+    // SAFETY: EFER is a documented x86_64 model-specific register. The feature
+    // bit was checked above, and this runs during single-core early boot.
+    unsafe {
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") 0xC000_0080_u32,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+
+    let efer = ((high as u64) << 32) | low as u64;
+    let updated_efer = efer | (1 << 11);
+    if updated_efer != efer {
+        // SAFETY: only EFER.NXE is changed; all other EFER bits are preserved.
+        unsafe {
+            core::arch::asm!(
+                "wrmsr",
+                in("ecx") 0xC000_0080_u32,
+                in("eax") updated_efer as u32,
+                in("edx") (updated_efer >> 32) as u32,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// Returns whether an address is currently backed by a page-table mapping.
+pub fn is_mapped(physical_memory_offset: u64, virtual_address: u64) -> bool {
+    active_mapper(physical_memory_offset)
+        .translate_addr(VirtAddr::new(virtual_address))
+        .is_some()
+}
+
+/// Maps a kernel-owned VM region using its declared permissions.
+/// User-accessible mappings are deliberately rejected until RustOS has
+/// private address spaces and a safe CR3-switching implementation.
+pub fn map_kernel_region(
+    physical_memory_offset: u64,
+    frame_allocator: &mut RustOsFrameAllocator<'_>,
+    region: rustos_vm_core::Region,
+) -> Result<(), PagingError> {
+    let permissions = region.permissions();
+    if permissions.user_accessible() {
+        return Err(PagingError::UserMappingUnsupported);
+    }
+
+    let page_count = usize::try_from(region.pages())
+        .map_err(|_| PagingError::RegionTooLargeToReclaim)?;
+    if page_count > rustos_memory_core::MAX_RECYCLED_FRAMES {
+        return Err(PagingError::RegionTooLargeToReclaim);
+    }
+
+    let mut flags = PageTableFlags::PRESENT;
+    if permissions.writable() {
+        flags |= PageTableFlags::WRITABLE;
+    }
+    if !permissions.executable() {
+        flags |= PageTableFlags::NO_EXECUTE;
+    }
+
+    let mut mapper = active_mapper(physical_memory_offset);
+    map_owned_pages(
+        &mut mapper,
+        frame_allocator,
+        region.start(),
+        page_count,
+        flags,
+    )
+}
+
+/// Unmaps a kernel-owned VM region and returns its data frames to the allocator.
+pub fn unmap_kernel_region(
+    physical_memory_offset: u64,
+    frame_allocator: &mut RustOsFrameAllocator<'_>,
+    region: rustos_vm_core::Region,
+) -> Result<(), PagingError> {
+    if region.permissions().user_accessible() {
+        return Err(PagingError::UserMappingUnsupported);
+    }
+
+    let page_count = usize::try_from(region.pages())
+        .map_err(|_| PagingError::RegionTooLargeToReclaim)?;
+    if page_count > rustos_memory_core::MAX_RECYCLED_FRAMES {
+        return Err(PagingError::RegionTooLargeToReclaim);
+    }
+
+    let mut mapper = active_mapper(physical_memory_offset);
+    // Preflight the entire range before removing any page.
+    for index in 0..page_count {
+        let address = region.start() + index as u64 * PAGE_SIZE;
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+        if mapper.translate_addr(page.start_address()).is_none() {
+            return Err(PagingError::PageUnmappingFailed);
+        }
+    }
+
+    unmap_owned_pages(
+        &mut mapper,
+        frame_allocator,
+        region.start(),
+        page_count,
+    )
+}
+
 /// Dedicated lower-half virtual range used for the boot-time heap extension.
 pub const HEAP_EXTENSION_VIRTUAL_ADDRESS: u64 = 0x0000_4000_1000_0000;
 
@@ -194,6 +326,7 @@ pub fn map_heap_extension(
         frame_allocator,
         HEAP_EXTENSION_VIRTUAL_ADDRESS,
         HEAP_EXTENSION_PAGES,
+        PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE,
     )?;
     Ok(HEAP_EXTENSION_VIRTUAL_ADDRESS)
 }
@@ -218,8 +351,15 @@ fn map_owned_pages(
     frame_allocator: &mut RustOsFrameAllocator<'_>,
     virtual_start: u64,
     page_count: usize,
+    flags: PageTableFlags,
 ) -> Result<(), PagingError> {
     validate_virtual_range(virtual_start, page_count)?;
+    if !flags.contains(PageTableFlags::PRESENT)
+        || (flags.contains(PageTableFlags::WRITABLE)
+            && !flags.contains(PageTableFlags::NO_EXECUTE))
+    {
+        return Err(PagingError::InvalidPagePermissions);
+    }
 
     // Check the entire range first. This avoids partial changes when the
     // requested virtual range is already occupied.
@@ -265,7 +405,7 @@ fn map_owned_pages(
                 mapper.map_to(
                     page,
                     target_frame,
-                    PageTableFlags::PRESENT | PageTableFlags::WRITABLE,
+                    flags,
                     &mut adapter,
                 )
             }

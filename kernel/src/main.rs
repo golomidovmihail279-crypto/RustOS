@@ -11,6 +11,7 @@ mod keyboard;
 mod memory;
 mod pci;
 mod paging;
+mod vm;
 
 use bootloader_api::info::MemoryRegionKind;
 use bootloader_api::config::Mapping;
@@ -58,7 +59,6 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         .collect::<alloc::vec::Vec<_>>();
 
     // This validates the bootloader map and counts complete allocatable frames.
-    // Page-table integration and frame reclamation are separate milestones.
     let mut physical_allocator = FrameAllocator::new(&physical_regions).ok();
     let physical_frame_count = physical_allocator
         .as_ref()
@@ -68,6 +68,17 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let paging_ready = match (physical_memory_offset, physical_allocator.as_mut()) {
         (Some(offset), Some(allocator)) => paging::initialize(offset, allocator).is_ok(),
         _ => false,
+    };
+
+    // The kernel VM manager connects region metadata to real page-table mappings.
+    // Its probe remains supervisor-only and reserves unmapped guard pages.
+    let kernel_vm = if paging_ready {
+        match (physical_memory_offset, physical_allocator.as_mut()) {
+            (Some(offset), Some(allocator)) => vm::KernelVm::<16>::initialize_probe(offset, allocator).ok(),
+            _ => None,
+        }
+    } else {
+        None
     };
 
     let heap_extension_ready = if paging_ready {
@@ -230,6 +241,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         );
         if heap_growth_probe_ok {
             let _ = writeln!(output, "RUSTOS_HEAP_GROWTH_READY");
+        }
+        let _ = writeln!(
+            output,
+            "Kernel VM manager: {} (regions: {})",
+            kernel_vm.is_some(),
+            kernel_vm.as_ref().map(|manager| manager.region_count()).unwrap_or(0)
+        );
+        if kernel_vm.is_some() {
+            let _ = writeln!(output, "RUSTOS_KERNEL_VM_READY");
         }
 
         match framebuffer_info {

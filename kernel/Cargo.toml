@@ -9,5 +9,6 @@ uart_16550 = "0.8.0"
 x86_64 = { version = "0.15.2", features = ["abi_x86_interrupt"] }
 rustos-input-core = { path = "../apps/input-core" }
 rustos-memory-core = { path = "../apps/memory-core" }
+rustos-vm-core = { path = "../apps/vm-core" }
 
 rustos-heap-core = { path = "../apps/heap-core" }
