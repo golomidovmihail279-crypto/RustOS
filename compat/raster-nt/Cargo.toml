@@ -1,0 +1,11 @@
+[package]
+name = "raster-nt"
+version = "0.1.0"
+edition = "2024"
+description = "Rust-native NT process, handle, and virtual-memory policy primitives for Raster"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
