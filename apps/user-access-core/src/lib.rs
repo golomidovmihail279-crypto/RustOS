@@ -125,6 +125,127 @@ impl UserRange {
     }
 }
 
+
+/// The operation a kernel intends to perform with a user buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserAccess {
+    Read,
+    Write,
+    Execute,
+}
+
+/// Effective permissions for one mapped 4-KiB user virtual page.
+///
+/// These must be the effective permissions after combining every level of the
+/// hardware page-table walk, not merely the leaf PTE flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserPagePermissions {
+    user_accessible: bool,
+    writable: bool,
+    executable: bool,
+}
+
+impl UserPagePermissions {
+    pub const fn new(
+        user_accessible: bool,
+        writable: bool,
+        executable: bool,
+    ) -> Self {
+        Self {
+            user_accessible,
+            writable,
+            executable,
+        }
+    }
+
+    pub const fn user_accessible(self) -> bool {
+        self.user_accessible
+    }
+
+    pub const fn writable(self) -> bool {
+        self.writable
+    }
+
+    pub const fn executable(self) -> bool {
+        self.executable
+    }
+}
+
+/// Read-only view of a process page table.
+///
+/// Implementations must return effective permissions for the entire 4-KiB page
+/// beginning at the supplied page address. Return None when it is not mapped.
+pub trait UserPageTable {
+    fn permissions_for_page(&self, page_address: u64) -> Option<UserPagePermissions>;
+}
+
+/// Checks process bounds and every page touched by a user buffer.
+///
+/// This validates mapping presence, user accessibility, W^X, and the requested
+/// operation. It does not dereference or pin pages. Callers must prevent page
+/// table changes for the whole validation-and-copy operation before using this
+/// as part of a future syscall boundary.
+pub fn validate_user_buffer_access(
+    bounds: UserAddressSpaceBounds,
+    address: u64,
+    length: u64,
+    access: UserAccess,
+    page_table: &impl UserPageTable,
+) -> Result<UserRange, UserAccessError> {
+    let range = bounds
+        .validate_buffer(address, length)
+        .map_err(UserAccessError::InvalidRange)?;
+
+    let last_page = (range.end() - 1) & !(PAGE_SIZE - 1);
+    let mut page_address = range.start() & !(PAGE_SIZE - 1);
+
+    loop {
+        let permissions = page_table
+            .permissions_for_page(page_address)
+            .ok_or(UserAccessError::UnmappedPage)?;
+
+        if !permissions.user_accessible {
+            return Err(UserAccessError::NotUserAccessible);
+        }
+        if permissions.writable && permissions.executable {
+            return Err(UserAccessError::WritableExecutablePage);
+        }
+
+        match access {
+            UserAccess::Read => {}
+            UserAccess::Write if !permissions.writable => {
+                return Err(UserAccessError::NotWritable);
+            }
+            UserAccess::Execute if !permissions.executable => {
+                return Err(UserAccessError::NotExecutable);
+            }
+            UserAccess::Write | UserAccess::Execute => {}
+        }
+
+        if page_address == last_page {
+            break;
+        }
+
+        page_address = page_address
+            .checked_add(PAGE_SIZE)
+            .ok_or(UserAccessError::AddressOverflow)?;
+    }
+
+    Ok(range)
+}
+
+/// Failures returned while checking mapped user pages and their permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserAccessError {
+    InvalidRange(UserRangeError),
+    AddressOverflow,
+    UnmappedPage,
+    NotUserAccessible,
+    NotWritable,
+    NotExecutable,
+    WritableExecutablePage,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
