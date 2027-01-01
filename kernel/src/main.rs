@@ -598,6 +598,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
         let pci_count = pci::report_devices(output);
         let _ = writeln!(output, "PCI functions found: {}", pci_count);
+        if pci_count > 0 {
+            let _ = writeln!(output, "RUSTOS_PCI_READY count={pci_count}");
+        }
         let _ = writeln!(
             output,
             "Keyboard: {}",
