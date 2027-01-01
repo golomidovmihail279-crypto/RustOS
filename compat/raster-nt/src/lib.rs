@@ -1875,6 +1875,28 @@ mod syscall_abi_tests {
     }
 
     #[test]
+    fn failed_thread_exit_returns_status_instead_of_suppressing_user_context() {
+        let mut services = MockServices {
+            exit_status: Some(NtStatus::ACCESS_DENIED),
+            ..MockServices::default()
+        };
+        let result = dispatch_raster_syscall(
+            &valid_frame(
+                RasterSyscallNumber::ExitCurrentThread.raw(),
+                [7, 0, 0, 0, 0, 0],
+            ),
+            &mut services,
+        );
+        assert_eq!(
+            result,
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(
+                NtStatus::ACCESS_DENIED
+            ))
+        );
+        assert_eq!(services.exit_code, Some(7));
+    }
+
+    #[test]
     fn queries_process_id_and_preserves_service_failure() {
         let mut services = MockServices {
             process_id: 0x1234,
