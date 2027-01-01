@@ -308,8 +308,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     let kernel_mappings_shared = isolated_address_space
         .kernel_mappings_ready(physical_offset);
+    let kernel_mappings_supervisor_only =
+        isolated_address_space.kernel_mappings_supervisor_only(physical_offset);
     let address_space_is_separate = isolated_address_space.is_separate_from_active_root();
-    if !kernel_mappings_shared || !address_space_is_separate {
+    if !kernel_mappings_shared
+        || !kernel_mappings_supervisor_only
+        || !address_space_is_separate
+    {
         panic!("Isolated address-space root validation failed");
     }
 
@@ -398,9 +403,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         let _ = writeln!(output, "RUSTOS_KERNEL_STACK_READY");
         let _ = writeln!(
             output,
-            "Process address space: separate CR3: {}, kernel mappings shared: {}, user page read/write: {}, user mapping absent from kernel root: {}",
+            "Process address space: separate CR3: {}, kernel mappings shared: {}, supervisor-only kernel PML4: {}, user page read/write: {}, user mapping absent from kernel root: {}",
             address_space_is_separate,
             kernel_mappings_shared,
+            kernel_mappings_supervisor_only,
             user_page_read_write_ok,
             user_mapping_isolated
         );

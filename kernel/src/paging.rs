@@ -225,6 +225,31 @@ impl ProcessAddressSpace {
             && mapper.translate_addr(VirtAddr::new(self.kernel_heap_address)).is_some()
     }
 
+    /// Confirms shared kernel PML4 entries are supervisor-only. Lower-level
+    /// entries still enforce their own permissions if a user region is added
+    /// beneath a PML4 entry that also contains kernel mappings.
+    pub fn kernel_mappings_supervisor_only(&self, physical_memory_offset: u64) -> bool {
+        let physical_offset = VirtAddr::new(physical_memory_offset);
+        let root_virtual = physical_offset + self.root_frame.start_address().as_u64();
+
+        // SAFETY: this root frame is owned by the address space and remains mapped.
+        let root = unsafe { &*root_virtual.as_ptr::<PageTable>() };
+        let shared_addresses = [
+            self.kernel_stack_address,
+            self.kernel_code_address,
+            self.kernel_heap_address,
+            PROBE_VIRTUAL_ADDRESS,
+            HEAP_EXTENSION_VIRTUAL_ADDRESS,
+            KERNEL_VM_SHARED_VIRTUAL_ADDRESS,
+        ];
+
+        shared_addresses.iter().all(|address| {
+            let entry = &root[pml4_index(*address)];
+            !entry.is_unused()
+                && !entry.flags().contains(PageTableFlags::USER_ACCESSIBLE)
+        })
+    }
+
     /// Confirms that this root is distinct from the currently active root.
     pub fn is_separate_from_active_root(&self) -> bool {
         Cr3::read().0 != self.root_frame
@@ -383,21 +408,33 @@ pub fn create_process_address_space(
         KERNEL_VM_SHARED_VIRTUAL_ADDRESS,
     ];
     let shared_indices = shared_addresses.map(pml4_index);
+    if shared_indices.contains(&pml4_index(USER_PROBE_VIRTUAL_ADDRESS)) {
+        // SAFETY: the root frame is still exclusively allocated and was never
+        // installed in CR3; return it to the allocator on this validation failure.
+        let allocated_root = RustOsPhysicalFrame::from_start_address(
+            root_frame.start_address().as_u64(),
+        )
+        .ok_or(PagingError::InvalidPhysicalFrame)?;
+        unsafe { frame_allocator.deallocate(allocated_root) }
+            .map_err(|_| PagingError::FrameRecycleFailed)?;
+        return Err(PagingError::UserProbeAlreadyMapped);
+    }
 
     let physical_offset = VirtAddr::new(physical_memory_offset);
     let root_virtual = physical_offset + root_frame.start_address().as_u64();
 
-    // SAFETY: the new root frame is uniquely allocated and reachable through
-    // the bootloader's complete physical-memory mapping.
-    let new_root = unsafe { &mut *root_virtual.as_mut_ptr::<PageTable>() };
-    // SAFETY: the new root page was allocated exclusively and is not active.
+    let new_root_pointer = root_virtual.as_mut_ptr::<PageTable>();
+    // SAFETY: the new root frame is uniquely allocated, not active, and is
+    // reachable through the bootloader's complete physical-memory mapping.
     unsafe {
         core::ptr::write_bytes(
-            root_virtual.as_mut_ptr::<u8>(),
+            new_root_pointer.cast::<u8>(),
             0,
             core::mem::size_of::<PageTable>(),
         );
     }
+    // SAFETY: the root page was initialized above and remains exclusively owned.
+    let new_root = unsafe { &mut *new_root_pointer };
 
     let (active_root_frame, _) = Cr3::read();
     let active_root_virtual = physical_offset + active_root_frame.start_address().as_u64();

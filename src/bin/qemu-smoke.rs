@@ -138,6 +138,7 @@ fn main() -> ExitCode {
                     address_space_configuration_ready =
                         line.contains("separate CR3: true")
                             && line.contains("kernel mappings shared: true")
+                            && line.contains("supervisor-only kernel PML4: true")
                             && line.contains("user page read/write: true")
                             && line.contains("user mapping absent from kernel root: true");
                 }
