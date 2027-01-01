@@ -42,6 +42,14 @@ pub struct PeImportedSymbol<'a> {
     pub symbol: PeImportSymbol<'a>,
 }
 
+/// One imported function together with the RVA of its Import Address Table slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeImportBinding<'a> {
+    pub dll_name: &'a [u8],
+    pub iat_rva: u32,
+    pub symbol: PeImportSymbol<'a>,
+}
+
 /// Destination of an exported function in a PE image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeExportTarget<'a> {
@@ -377,6 +385,130 @@ impl PeImage {
         }
 
         Ok(symbols)
+    }
+
+    /// Reads imported symbols and the exact RVA of each destination IAT slot.
+    ///
+    /// The IAT slot is calculated from IMAGE_IMPORT_DESCRIPTOR.FirstThunk and
+    /// the pointer-size of the image architecture. Every slot is checked for
+    /// alignment, overflow, in-image bounds, and overlap with earlier slots.
+    /// This method only reports metadata; it never writes to the PE image.
+    pub fn import_bindings<'a>(
+        &self,
+        file: &'a [u8],
+    ) -> Result<Vec<PeImportBinding<'a>>, PeError> {
+        const MAX_SYMBOLS_PER_DLL: usize = 4096;
+        const MAX_TOTAL_SYMBOLS: usize = 16_384;
+        const MAX_IMPORT_NAME_BYTES: usize = 4096;
+
+        let descriptors = self.import_descriptors(file)?;
+        let entry_width = match self.architecture {
+            PeArchitecture::X86 => 4_usize,
+            PeArchitecture::X86_64 => 8_usize,
+        };
+        let entry_width_u32 =
+            u32::try_from(entry_width).map_err(|_| PeError::InvalidImportThunk)?;
+        let mut bindings = Vec::new();
+
+        for descriptor in descriptors {
+            let lookup_rva = if descriptor.original_first_thunk != 0 {
+                descriptor.original_first_thunk
+            } else {
+                descriptor.first_thunk
+            };
+            let table = self.rva_to_file_slice(file, lookup_rva)?;
+            let available_entries = table.len() / entry_width;
+            let entries_to_check = available_entries.min(MAX_SYMBOLS_PER_DLL + 1);
+            let mut terminated = false;
+
+            for index in 0..entries_to_check {
+                let offset = index
+                    .checked_mul(entry_width)
+                    .ok_or(PeError::InvalidImportThunk)?;
+                let value = match self.architecture {
+                    PeArchitecture::X86 => u64::from(read_u32(table, offset)?),
+                    PeArchitecture::X86_64 => read_u64(table, offset)?,
+                };
+
+                if value == 0 {
+                    terminated = true;
+                    break;
+                }
+
+                let ordinal_flag = match self.architecture {
+                    PeArchitecture::X86 => 0x8000_0000_u64,
+                    PeArchitecture::X86_64 => 0x8000_0000_0000_0000_u64,
+                };
+
+                let symbol = if value & ordinal_flag != 0 {
+                    let reserved_mask = match self.architecture {
+                        PeArchitecture::X86 => 0x7FFF_0000_u64,
+                        PeArchitecture::X86_64 => 0x7FFF_FFFF_FFFF_0000_u64,
+                    };
+                    if value & reserved_mask != 0 {
+                        return Err(PeError::InvalidImportThunk);
+                    }
+                    PeImportSymbol::Ordinal((value & 0xFFFF) as u16)
+                } else {
+                    let name_rva =
+                        u32::try_from(value).map_err(|_| PeError::InvalidImportThunk)?;
+                    let import_by_name = self.rva_to_file_slice(file, name_rva)?;
+                    let hint = read_u16(import_by_name, 0)
+                        .map_err(|_| PeError::InvalidImportThunk)?;
+                    let name_region = import_by_name
+                        .get(2..)
+                        .ok_or(PeError::InvalidImportThunk)?;
+                    let name_end = name_region
+                        .iter()
+                        .take(MAX_IMPORT_NAME_BYTES + 1)
+                        .position(|byte| *byte == 0)
+                        .ok_or(PeError::InvalidImportThunk)?;
+                    if name_end == 0 {
+                        return Err(PeError::InvalidImportThunk);
+                    }
+
+                    PeImportSymbol::Name {
+                        hint,
+                        name: &name_region[..name_end],
+                    }
+                };
+
+                if bindings.len() >= MAX_TOTAL_SYMBOLS {
+                    return Err(PeError::InvalidImportThunk);
+                }
+
+                let iat_offset = u32::try_from(offset)
+                    .map_err(|_| PeError::InvalidImportThunk)?;
+                let iat_rva = descriptor
+                    .first_thunk
+                    .checked_add(iat_offset)
+                    .ok_or(PeError::InvalidImportThunk)?;
+                let iat_end = iat_rva
+                    .checked_add(entry_width_u32)
+                    .ok_or(PeError::InvalidImportThunk)?;
+
+                if iat_rva % entry_width_u32 != 0 || iat_end > self.size_of_image {
+                    return Err(PeError::InvalidImportThunk);
+                }
+                if bindings.iter().any(|binding: &PeImportBinding<'_>| {
+                    binding.iat_rva == iat_rva
+                }) {
+                    return Err(PeError::InvalidImportThunk);
+                }
+
+                bindings.push(PeImportBinding {
+                    dll_name: descriptor.dll_name,
+                    iat_rva,
+                    symbol,
+                });
+            }
+
+            if !terminated {
+                return Err(PeError::InvalidImportThunk);
+            }
+        }
+
+        Ok(bindings)
     }
 
     /// Reads PE exports by name and ordinal without resolving or executing them.
