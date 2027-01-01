@@ -691,7 +691,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                             ShellCommand::Help => {
                                 let _ = writeln!(
                                     output,
-                                    "COMMANDS: HELP INFO CPU MEMORY CLEAR VERSION"
+                                    "COMMANDS: HELP INFO CPU MEMORY DEVICES CLEAR VERSION"
                                 );
                             }
                             ShellCommand::Info => {
@@ -748,6 +748,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                                         let _ = writeln!(output, "FRAME MAP: UNAVAILABLE");
                                     }
                                 }
+                            }
+                            ShellCommand::Devices => {
+                                let count = pci::report_devices(output);
+                                let _ = writeln!(output, "PCI FUNCTIONS FOUND: {count}");
                             }
                             ShellCommand::Clear => {
                                 output.clear();
