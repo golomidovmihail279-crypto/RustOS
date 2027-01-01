@@ -86,7 +86,7 @@ impl Default for Ps2Keyboard {
     }
 }
 
-fn push_scancode(scancode: u8) {
+pub(crate) fn push_scancode(scancode: u8) {
     let head = QUEUE_HEAD.load(Ordering::Relaxed);
     let next = (head + 1) % QUEUE_CAPACITY;
 
