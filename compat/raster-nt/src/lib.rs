@@ -1625,8 +1625,18 @@ impl RasterSyscallReturn {
     }
 
     pub const fn failure(status: NtStatus) -> Self {
-        Self { status, value: 0 }
+        Self::new(status, 0)
     }
+}
+
+/// A dispatcher result that tells the architecture entry stub whether it may
+/// return to the interrupted user context or must switch away from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RasterSyscallDisposition {
+    Return(RasterSyscallReturn),
+    /// The current thread has been terminated successfully. The kernel must
+    /// never IRETQ back into the terminated thread's saved user context.
+    ThreadExited { exit_code: i32 },
 }
 
 /// Operations that the kernel object/process layer must provide to Raster.
@@ -1642,8 +1652,8 @@ pub trait RasterSyscallServices {
         NtStatus::NOT_IMPLEMENTED
     }
 
-    fn exit_current_thread(&mut self, _exit_code: i32) -> NtStatus {
-        NtStatus::NOT_IMPLEMENTED
+    fn exit_current_thread(&mut self, _exit_code: i32) -> Result<(), NtStatus> {
+        Err(NtStatus::NOT_IMPLEMENTED)
     }
 
     fn query_current_process_id(&mut self) -> Result<u64, NtStatus> {
@@ -1660,41 +1670,58 @@ pub trait RasterSyscallServices {
 pub fn dispatch_raster_syscall<S: RasterSyscallServices>(
     frame: &RasterSyscallFrame,
     services: &mut S,
-) -> RasterSyscallReturn {
+) -> RasterSyscallDisposition {
     if let Err(status) = frame.validate() {
-        return RasterSyscallReturn::failure(status);
+        return RasterSyscallDisposition::Return(RasterSyscallReturn::failure(status));
     }
 
     let Some(number) = RasterSyscallNumber::from_raw(frame.number) else {
-        return RasterSyscallReturn::failure(NtStatus::INVALID_SYSTEM_SERVICE);
+        return RasterSyscallDisposition::Return(RasterSyscallReturn::failure(
+            NtStatus::INVALID_SYSTEM_SERVICE,
+        ));
     };
 
     match number {
-        RasterSyscallNumber::QueryAbiVersion => {
-            RasterSyscallReturn::new(NtStatus::SUCCESS, RASTER_SYSCALL_ABI_VERSION)
-        }
+        RasterSyscallNumber::QueryAbiVersion => RasterSyscallDisposition::Return(
+            RasterSyscallReturn::new(NtStatus::SUCCESS, RASTER_SYSCALL_ABI_VERSION),
+        ),
         RasterSyscallNumber::CloseObject => {
             let raw_handle = frame.arguments[0];
             if raw_handle == 0 {
-                return RasterSyscallReturn::failure(NtStatus::INVALID_HANDLE);
+                return RasterSyscallDisposition::Return(
+                    RasterSyscallReturn::failure(NtStatus::INVALID_HANDLE),
+                );
             }
-            RasterSyscallReturn::new(
+            RasterSyscallDisposition::Return(RasterSyscallReturn::new(
                 services.close_object(NtHandle::from_raw(raw_handle)),
                 0,
-            )
+            ))
         }
         RasterSyscallNumber::YieldExecution => {
-            RasterSyscallReturn::new(services.yield_execution(), 0)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::new(
+                services.yield_execution(),
+                0,
+            ))
         }
         RasterSyscallNumber::ExitCurrentThread => {
-            // The private ABI specifies the low 32 bits as a signed exit code.
+            // A successful exit is explicitly non-returning: the entry stub
+            // must switch away instead of restoring this user's RIP/RSP.
             let exit_code = frame.arguments[0] as u32 as i32;
-            RasterSyscallReturn::new(services.exit_current_thread(exit_code), 0)
+            match services.exit_current_thread(exit_code) {
+                Ok(()) => RasterSyscallDisposition::ThreadExited { exit_code },
+                Err(status) => RasterSyscallDisposition::Return(
+                    RasterSyscallReturn::failure(status),
+                ),
+            }
         }
         RasterSyscallNumber::QueryCurrentProcessId => {
             match services.query_current_process_id() {
-                Ok(process_id) => RasterSyscallReturn::new(NtStatus::SUCCESS, process_id),
-                Err(status) => RasterSyscallReturn::failure(status),
+                Ok(process_id) => RasterSyscallDisposition::Return(
+                    RasterSyscallReturn::new(NtStatus::SUCCESS, process_id),
+                ),
+                Err(status) => RasterSyscallDisposition::Return(
+                    RasterSyscallReturn::failure(status),
+                ),
             }
         }
     }
@@ -1727,9 +1754,13 @@ mod syscall_abi_tests {
             self.yield_status.unwrap_or(NtStatus::NOT_IMPLEMENTED)
         }
 
-        fn exit_current_thread(&mut self, exit_code: i32) -> NtStatus {
+        fn exit_current_thread(&mut self, exit_code: i32) -> Result<(), NtStatus> {
             self.exit_code = Some(exit_code);
-            self.exit_status.unwrap_or(NtStatus::NOT_IMPLEMENTED)
+            match self.exit_status {
+                Some(status) if status.is_success() => Ok(()),
+                Some(status) => Err(status),
+                None => Err(NtStatus::NOT_IMPLEMENTED),
+            }
         }
 
         fn query_current_process_id(&mut self) -> Result<u64, NtStatus> {
@@ -1776,7 +1807,10 @@ mod syscall_abi_tests {
         );
         assert_eq!(
             result,
-            RasterSyscallReturn::new(NtStatus::SUCCESS, RASTER_SYSCALL_ABI_VERSION)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::new(
+                NtStatus::SUCCESS,
+                RASTER_SYSCALL_ABI_VERSION,
+            ))
         );
     }
 
@@ -1791,7 +1825,7 @@ mod syscall_abi_tests {
             &valid_frame(RasterSyscallNumber::CloseObject.raw(), [raw_handle, 0, 0, 0, 0, 0]),
             &mut services,
         );
-        assert_eq!(result, RasterSyscallReturn::new(NtStatus::SUCCESS, 0));
+        assert_eq!(result, RasterSyscallDisposition::Return(RasterSyscallReturn::new(NtStatus::SUCCESS, 0)));
         assert_eq!(services.closed_handle, Some(NtHandle::from_raw(raw_handle)));
     }
 
@@ -1804,7 +1838,7 @@ mod syscall_abi_tests {
         );
         assert_eq!(
             result,
-            RasterSyscallReturn::failure(NtStatus::INVALID_HANDLE)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::INVALID_HANDLE))
         );
         assert_eq!(services.closed_handle, None);
     }
@@ -1820,7 +1854,10 @@ mod syscall_abi_tests {
             &valid_frame(RasterSyscallNumber::YieldExecution.raw(), [0; 6]),
             &mut services,
         );
-        assert_eq!(yielded.status, NtStatus::SUCCESS);
+        assert_eq!(
+            yielded,
+            RasterSyscallDisposition::Return(RasterSyscallReturn::new(NtStatus::SUCCESS, 0))
+        );
         assert!(services.yielded);
 
         let exited = dispatch_raster_syscall(
@@ -1830,7 +1867,10 @@ mod syscall_abi_tests {
             ),
             &mut services,
         );
-        assert_eq!(exited.status, NtStatus::SUCCESS);
+        assert_eq!(
+            exited,
+            RasterSyscallDisposition::ThreadExited { exit_code: -1 }
+        );
         assert_eq!(services.exit_code, Some(-1));
     }
 
@@ -1844,14 +1884,14 @@ mod syscall_abi_tests {
             &valid_frame(RasterSyscallNumber::QueryCurrentProcessId.raw(), [0; 6]),
             &mut services,
         );
-        assert_eq!(result, RasterSyscallReturn::new(NtStatus::SUCCESS, 0x1234));
+        assert_eq!(result, RasterSyscallDisposition::Return(RasterSyscallReturn::new(NtStatus::SUCCESS, 0x1234)));
 
         services.process_error = Some(NtStatus::ACCESS_DENIED);
         let denied = dispatch_raster_syscall(
             &valid_frame(RasterSyscallNumber::QueryCurrentProcessId.raw(), [0; 6]),
             &mut services,
         );
-        assert_eq!(denied, RasterSyscallReturn::failure(NtStatus::ACCESS_DENIED));
+        assert_eq!(denied, RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::ACCESS_DENIED)));
     }
 
     #[test]
@@ -1861,7 +1901,7 @@ mod syscall_abi_tests {
             dispatch_raster_syscall(&valid_frame(u64::MAX, [0; 6]), &mut services);
         assert_eq!(
             unknown,
-            RasterSyscallReturn::failure(NtStatus::INVALID_SYSTEM_SERVICE)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::INVALID_SYSTEM_SERVICE))
         );
 
         let missing_service = dispatch_raster_syscall(
@@ -1870,7 +1910,7 @@ mod syscall_abi_tests {
         );
         assert_eq!(
             missing_service,
-            RasterSyscallReturn::failure(NtStatus::NOT_IMPLEMENTED)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::NOT_IMPLEMENTED))
         );
     }
 
@@ -1882,7 +1922,7 @@ mod syscall_abi_tests {
         frame.reserved = 1;
         assert_eq!(
             dispatch_raster_syscall(&frame, &mut services),
-            RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER))
         );
 
         let mut frame =
@@ -1890,7 +1930,7 @@ mod syscall_abi_tests {
         frame.user_flags |= 1 << 12;
         assert_eq!(
             dispatch_raster_syscall(&frame, &mut services),
-            RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER))
         );
     }
 
@@ -1908,7 +1948,7 @@ mod syscall_abi_tests {
         );
         assert_eq!(
             dispatch_raster_syscall(&invalid_selector, &mut services),
-            RasterSyscallReturn::failure(NtStatus::ACCESS_DENIED)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::ACCESS_DENIED))
         );
 
         let invalid_ip = RasterSyscallFrame::new(
@@ -1922,7 +1962,7 @@ mod syscall_abi_tests {
         );
         assert_eq!(
             dispatch_raster_syscall(&invalid_ip, &mut services),
-            RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER))
         );
 
         let invalid_flags = RasterSyscallFrame::new(
@@ -1936,7 +1976,7 @@ mod syscall_abi_tests {
         );
         assert_eq!(
             dispatch_raster_syscall(&invalid_flags, &mut services),
-            RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER)
+            RasterSyscallDisposition::Return(RasterSyscallReturn::failure(NtStatus::INVALID_PARAMETER))
         );
     }
 }
