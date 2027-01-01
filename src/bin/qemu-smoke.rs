@@ -23,6 +23,7 @@ const USER_RANGE_MARKER: &str = "RUSTOS_USER_RANGE_READY";
 const USER_PAGE_ACCESS_MARKER: &str = "RUSTOS_USER_PAGE_ACCESS_READY";
 const TIMER_MARKER: &str = "RUSTOS_TIMER_READY";
 const PCI_MARKER_PREFIX: &str = "RUSTOS_PCI_READY count=";
+const GPU_MARKER_PREFIX: &str = "RUSTOS_GPU_READY count=";
 const DESKTOP_MARKER: &str = "RUSTOS_DESKTOP_READY";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -104,6 +105,7 @@ fn main() -> ExitCode {
     let mut user_page_access_configuration_ready = false;
     let mut timer_ready = false;
     let mut pci_ready = false;
+    let mut gpu_ready = false;
     let mut desktop_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
@@ -227,6 +229,9 @@ fn main() -> ExitCode {
                 if let Some(count) = line.strip_prefix(PCI_MARKER_PREFIX) {
                     pci_ready = count.trim().parse::<usize>().is_ok_and(|value| value > 0);
                 }
+                if let Some(count) = line.strip_prefix(GPU_MARKER_PREFIX) {
+                    gpu_ready = count.trim().parse::<usize>().is_ok_and(|value| value > 0);
+                }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
                     break;
@@ -282,13 +287,14 @@ fn main() -> ExitCode {
         && user_page_access_configuration_ready
         && timer_ready
         && pci_ready
+        && gpu_ready
         && desktop_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt, PCI inventory, and framebuffer desktop test: PASSED");
+        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt, PCI inventory, PCI graphics-adapter inventory, and framebuffer desktop test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, timer IRQ: {}, PCI inventory: {}, framebuffer desktop: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -319,6 +325,7 @@ fn main() -> ExitCode {
             user_page_access_configuration_ready,
             timer_ready,
             pci_ready,
+            gpu_ready,
             desktop_ready
         );
         ExitCode::FAILURE
