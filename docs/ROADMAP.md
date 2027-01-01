@@ -18,6 +18,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Add QEMU boot smoke test
 - [x] Add GitHub Actions build and QEMU test workflow
 - [ ] Verify first successful CI run on the latest commit
+- [x] Run the QEMU boot smoke test with the Conroe CPU profile to check the Core 2-era baseline
 
 ## Security baseline
 

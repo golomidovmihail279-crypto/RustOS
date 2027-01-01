@@ -4,7 +4,7 @@
 
 The first target is the ASUS X51RL, a Legacy BIOS-era x86 laptop. The CPU family is reported as Intel Core 2 Duo, but the exact SKU and installed RAM have not yet been confirmed. RustOS targets x86_64 and must be tested against the actual machine before installation.
 
-The initial CPU baseline is x86_64 with SSE2 and NX. AVX/AVX2, SMEP, and SMAP are optional and must never be assumed; the kernel reports the processor brand and CPUID feature set during boot. AVX is not required for the desktop, browser, office tools, or Raster. Core 2 Duo compatibility is a design target, not a claim that every X51RL configuration has been tested.
+The initial CPU baseline is x86_64 with SSE2 and NX. AVX/AVX2, SMEP, and SMAP are optional and must never be assumed; the kernel reports the processor brand and CPUID feature set during boot. AVX is not required for the desktop, browser, office tools, or Raster. Core 2 Duo compatibility is a design target, not a claim that every X51RL configuration has been tested. QEMU CI also boots with the Conroe CPU model (the Conroe/Merom-era Core 2 class) and checks that AVX/AVX2 and SMEP/SMAP can be absent.
 
 ## Rust-only project rule
 

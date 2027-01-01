@@ -28,6 +28,10 @@ fn main() -> ExitCode {
     let mut child = match Command::new("qemu-system-x86_64")
         .arg("-machine")
         .arg("pc")
+        // Model the older Conroe/Merom-era Core 2 platform instead of QEMU's
+        // newer default virtual CPU. This keeps newer ISA features unavailable.
+        .arg("-cpu")
+        .arg("Conroe")
         .arg("-m")
         .arg("128M")
         .arg("-drive")
@@ -82,6 +86,7 @@ fn main() -> ExitCode {
     let mut exception_diagnostics_marker_seen = false;
     let mut cpu_marker_seen = false;
     let mut cpu_baseline_ready = false;
+    let mut core2_optional_features_ready = false;
     let mut required_cpu_protections_ready = false;
     let mut double_fault_ist_marker_seen = false;
     let mut double_fault_ist_configuration_ready = false;
@@ -148,6 +153,14 @@ fn main() -> ExitCode {
                             && line.contains("SSE2=true")
                             && line.contains("NX=true")
                             && line.contains("physical address bits=");
+                }
+                if line.contains("CPU optional:") {
+                    // The Conroe profile intentionally lacks these later features.
+                    core2_optional_features_ready =
+                        line.contains("AVX hardware=false")
+                            && line.contains("AVX2 hardware=false")
+                            && line.contains("SMEP hardware=false")
+                            && line.contains("SMAP hardware=false");
                 }
                 if line.contains(DOUBLE_FAULT_IST_MARKER) {
                     double_fault_ist_marker_seen = true;
@@ -239,6 +252,7 @@ fn main() -> ExitCode {
         && exception_diagnostics_marker_seen
         && cpu_marker_seen
         && cpu_baseline_ready
+        && core2_optional_features_ready
         && required_cpu_protections_ready
         && double_fault_ist_marker_seen
         && double_fault_ist_configuration_ready
@@ -252,11 +266,11 @@ fn main() -> ExitCode {
         && user_page_access_configuration_ready
         && timer_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt test: PASSED");
+        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, timer IRQ: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, timer IRQ: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -272,6 +286,7 @@ fn main() -> ExitCode {
             exception_diagnostics_marker_seen,
             cpu_marker_seen,
             cpu_baseline_ready,
+            core2_optional_features_ready,
             required_cpu_protections_ready,
             double_fault_ist_marker_seen,
             double_fault_ist_configuration_ready,
