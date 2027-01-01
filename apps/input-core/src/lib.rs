@@ -24,6 +24,79 @@ pub struct KeyEvent {
     pub pressed: bool,
 }
 
+
+/// One decoded relative movement or pointing-device button-state change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseEvent {
+    pub delta_x: i16,
+    /// Positive values move the pointer down the framebuffer.
+    pub delta_y: i16,
+    /// Bit 0 = left, bit 1 = right, bit 2 = middle.
+    pub buttons: u8,
+}
+
+/// Decodes standard three-byte PS/2 mouse packets independently of hardware I/O.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MouseDecoder {
+    packet: [u8; 3],
+    packet_len: usize,
+    buttons: u8,
+}
+
+impl MouseDecoder {
+    pub const fn new() -> Self {
+        Self {
+            packet: [0; 3],
+            packet_len: 0,
+            buttons: 0,
+        }
+    }
+
+    /// Feeds one byte and returns an event when a complete packet is available.
+    pub fn feed(&mut self, byte: u8) -> Option<MouseEvent> {
+        if self.packet_len == 0 && byte & 0x08 == 0 {
+            return None;
+        }
+
+        self.packet[self.packet_len] = byte;
+        self.packet_len += 1;
+        if self.packet_len < 3 {
+            return None;
+        }
+        self.packet_len = 0;
+
+        let flags = self.packet[0];
+        let buttons = flags & 0x07;
+        let overflow = flags & 0xC0 != 0;
+        let delta_x = if overflow {
+            0
+        } else {
+            i16::from(self.packet[1] as i8)
+        };
+        let delta_y = if overflow {
+            0
+        } else {
+            -i16::from(self.packet[2] as i8)
+        };
+        let changed = buttons != self.buttons;
+        self.buttons = buttons;
+
+        if delta_x == 0 && delta_y == 0 && !changed {
+            return None;
+        }
+
+        Some(MouseEvent {
+            delta_x,
+            delta_y,
+            buttons,
+        })
+    }
+
+    pub const fn buttons(&self) -> u8 {
+        self.buttons
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Set1Decoder {
     extended: bool,
@@ -164,7 +237,7 @@ fn translate_character(base: char, shift: bool, caps: bool) -> char {
 
 #[cfg(test)]
 mod tests {
-    use super::{Key, Set1Decoder};
+    use super::{Key, MouseDecoder, MouseEvent, Set1Decoder};
 
     #[test]
     fn decodes_letters_and_key_release() {
@@ -223,4 +296,44 @@ mod tests {
         assert_eq!(decoder.feed(0x0F).unwrap().key, Key::Tab);
         assert_eq!(decoder.feed(0x01).unwrap().key, Key::Escape);
     }
+    #[test]
+    fn decodes_signed_mouse_motion() {
+        let mut decoder = MouseDecoder::new();
+        assert_eq!(decoder.feed(0x38), None);
+        assert_eq!(decoder.feed(0xFE), None);
+        assert_eq!(
+            decoder.feed(0xFD),
+            Some(MouseEvent {
+                delta_x: -2,
+                delta_y: 3,
+                buttons: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn reports_mouse_button_press_without_motion() {
+        let mut decoder = MouseDecoder::new();
+        assert_eq!(decoder.feed(0x09), None);
+        assert_eq!(decoder.feed(0), None);
+        assert_eq!(
+            decoder.feed(0),
+            Some(MouseEvent {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+        );
+        assert_eq!(decoder.buttons(), 1);
+    }
+
+    #[test]
+    fn ignores_mouse_noise_and_overflow_motion() {
+        let mut decoder = MouseDecoder::new();
+        assert_eq!(decoder.feed(0x01), None);
+        assert_eq!(decoder.feed(0x48), None);
+        assert_eq!(decoder.feed(0x7F), None);
+        assert_eq!(decoder.feed(0x7F), None);
+    }
+
 }

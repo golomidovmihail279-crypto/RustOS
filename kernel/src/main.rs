@@ -10,6 +10,7 @@ mod cpu;
 mod gdt;
 mod interrupts;
 mod keyboard;
+mod mouse;
 mod memory;
 mod pci;
 mod paging;
@@ -207,6 +208,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     };
 
     let keyboard_ready = keyboard::enable_controller();
+    let mouse_ready = mouse::enable_controller();
 
     let stack_pages = (gdt::double_fault_stack_size() as u64) / 4096;
     let double_fault_stack_region = match (
@@ -299,7 +301,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         panic!("Guarded kernel task stack verification failed");
     }
 
-    interrupts::init(keyboard_ready);
+    interrupts::init(keyboard_ready, mouse_ready);
 
     // Create a private lower-half page-table root while retaining the kernel's
     // code, active stack, heap, physical window, and VM mappings as supervisor-only.
@@ -462,6 +464,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         heap_used,
         heap_capacity: memory::ALLOCATOR.total_capacity(),
         keyboard_ready,
+        mouse_ready,
         cpu_x64: cpu_info.long_mode,
         cpu_sse2: cpu_info.sse2,
         cpu_nx: cpu_info.nx,
@@ -619,6 +622,14 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             "Keyboard: {}",
             if keyboard_ready { "PS/2 IRQ enabled" } else { "controller unavailable" }
         );
+        let _ = writeln!(
+            output,
+            "Pointing device: {}",
+            if mouse_ready { "PS/2 AUX mouse/touchpad enabled" } else { "not detected or unsupported" }
+        );
+        if mouse_ready {
+            let _ = writeln!(output, "RUSTOS_MOUSE_READY");
+        }
         let _ = writeln!(output, "Timer: PIT {} Hz", interrupts::TIMER_FREQUENCY_HZ);
         let _ = writeln!(output, "RUSTOS_READY");
     }
@@ -630,9 +641,16 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
 
     let mut keyboard = keyboard::Ps2Keyboard::new();
+    let mut mouse = mouse::Ps2Mouse::new();
     let mut timer_reported = false;
 
     loop {
+        while let Some(mouse_event) = mouse.poll() {
+            if let Some(desktop) = display.as_mut() {
+                desktop.handle_mouse(mouse_event);
+            }
+        }
+
         while let Some(event) = keyboard.poll() {
             if let Some(output) = uart.as_mut() {
                 let _ = keyboard::write_key_event(output, event);

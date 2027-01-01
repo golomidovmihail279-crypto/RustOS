@@ -13,6 +13,7 @@ const SLAVE_PIC_DATA: u16 = 0xA1;
 
 const TIMER_VECTOR: u8 = 32;
 const KEYBOARD_VECTOR: u8 = 33;
+const MOUSE_VECTOR: u8 = 44;
 pub const TIMER_FREQUENCY_HZ: u32 = 100;
 const PIT_INPUT_HZ: u32 = 1_193_182;
 
@@ -21,7 +22,7 @@ static mut IDT: InterruptDescriptorTable = InterruptDescriptorTable::new();
 
 /// Installs exception and hardware interrupt handlers, remaps the legacy PIC,
 /// configures the PIT, and finally enables maskable interrupts.
-pub fn init(keyboard_enabled: bool) {
+pub fn init(keyboard_enabled: bool, mouse_enabled: bool) {
     x86_64::instructions::interrupts::disable();
 
     unsafe {
@@ -46,9 +47,10 @@ pub fn init(keyboard_enabled: bool) {
 
         idt[TIMER_VECTOR].set_handler_fn(timer_interrupt_handler);
         idt[KEYBOARD_VECTOR].set_handler_fn(keyboard_interrupt_handler);
+        idt[MOUSE_VECTOR].set_handler_fn(mouse_interrupt_handler);
 
         idt.load();
-        remap_pic(keyboard_enabled);
+        remap_pic(keyboard_enabled, mouse_enabled);
         configure_pit();
     }
 
@@ -82,6 +84,13 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_frame: InterruptStackFrame
     crate::keyboard::on_interrupt();
     unsafe {
         send_eoi(1);
+    }
+}
+
+extern "x86-interrupt" fn mouse_interrupt_handler(_frame: InterruptStackFrame) {
+    crate::mouse::on_interrupt();
+    unsafe {
+        send_eoi(12);
     }
 }
 
@@ -172,8 +181,16 @@ fn halt_forever() -> ! {
     }
 }
 
-unsafe fn remap_pic(keyboard_enabled: bool) {
-    let master_mask = if keyboard_enabled { 0xFC } else { 0xFE };
+unsafe fn remap_pic(keyboard_enabled: bool, mouse_enabled: bool) {
+    let mut master_mask = 0xFF;
+    master_mask &= !0x01; // PIT timer IRQ0 is always enabled.
+    if keyboard_enabled {
+        master_mask &= !0x02; // PS/2 keyboard IRQ1.
+    }
+    if mouse_enabled {
+        master_mask &= !0x04; // Cascade IRQ2 carries slave PIC interrupts.
+    }
+    let slave_mask = if mouse_enabled { 0xEF } else { 0xFF }; // IRQ12 = slave IRQ4.
 
     // Start the two 8259 PICs in initialization mode.
     write_port(MASTER_PIC_COMMAND, 0x11);
@@ -199,9 +216,9 @@ unsafe fn remap_pic(keyboard_enabled: bool) {
     write_port(SLAVE_PIC_DATA, 0x01);
     io_wait();
 
-    // Enable only the PIT timer and, when detected, the PS/2 keyboard.
+    // Keep every unused IRQ masked; enable IRQ12 only for a detected AUX device.
     write_port(MASTER_PIC_DATA, master_mask);
-    write_port(SLAVE_PIC_DATA, 0xFF);
+    write_port(SLAVE_PIC_DATA, slave_mask);
 }
 
 unsafe fn configure_pit() {
