@@ -826,11 +826,23 @@ impl<const N: usize> ThreadTable<N> {
             .region_at(teb_address)
             .ok_or(NtStatus::INVALID_PARAMETER)?;
         if teb.kind != MemoryRegionKind::ThreadEnvironment
+            || teb.base != teb_address
+            || teb.size < PAGE_SIZE
             || !teb.protection.contains(MemoryProtection::READ_WRITE)
             || teb.protection.contains(MemoryProtection::EXECUTE)
             || !address_space.permits(teb_address, MemoryAccess::Write)
         {
             return Err(NtStatus::INVALID_PAGE_PROTECTION);
+        }
+
+        // A live thread owns its own user stack and TEB; sharing either would
+        // corrupt per-thread state when the scheduler switches between threads.
+        if self.threads.iter().flatten().any(|thread| {
+            thread.process_id() == process.process_id()
+                && (thread.bootstrap.stack_base == stack.base
+                    || thread.bootstrap.teb_address == teb_address)
+        }) {
+            return Err(NtStatus::CONFLICTING_ADDRESSES);
         }
 
         let Some(slot) = self.threads.iter_mut().find(|entry| entry.is_none()) else {
@@ -930,7 +942,7 @@ impl<const N: usize> Default for ThreadTable<N> {
 mod tests {
     use super::*;
 
-    fn thread_test_space() -> AddressSpace<4> {
+    fn thread_test_space() -> AddressSpace<5> {
         let mut address_space = AddressSpace::new();
         address_space
             .map(MemoryRegion {
@@ -951,6 +963,14 @@ mod tests {
         address_space
             .map(MemoryRegion {
                 base: 0x900000,
+                size: PAGE_SIZE,
+                protection: MemoryProtection::READ_WRITE,
+                kind: MemoryRegionKind::ThreadEnvironment,
+            })
+            .unwrap();
+        address_space
+            .map(MemoryRegion {
+                base: 0x901000,
                 size: PAGE_SIZE,
                 protection: MemoryProtection::READ_WRITE,
                 kind: MemoryRegionKind::ThreadEnvironment,
@@ -1055,8 +1075,8 @@ mod tests {
                 &process,
                 0x402000,
                 0x55,
-                0x800000,
-                0x900100,
+                0x805000,
+                0x901000,
                 &address_space,
             )
             .unwrap();
