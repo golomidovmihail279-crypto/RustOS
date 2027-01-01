@@ -59,7 +59,7 @@ Run the automated boot check (QEMU must be installed):
 
     cargo run --release --package rustos --bin qemu-smoke
 
-Run unit tests for the browser, office, input, and Raster PE-parser foundations:
+Run unit tests for the RustOS application and Raster compatibility foundations:
 
     cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-vm-core --package rustos-security-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package raster-pe --package raster-loader --package raster-nt
 
