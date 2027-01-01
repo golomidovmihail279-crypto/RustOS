@@ -1,0 +1,9 @@
+[package]
+name = "rustos-user-access-core"
+version = "0.1.0"
+edition = "2024"
+description = "no_std user-address range validation for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
