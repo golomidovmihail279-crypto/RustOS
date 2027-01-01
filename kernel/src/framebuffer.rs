@@ -1,11 +1,36 @@
 use bootloader_api::info::{FrameBuffer, FrameBufferInfo, PixelFormat};
 use core::fmt::{self, Write};
 use rustos_input_core::{Key, KeyEvent};
+use crate::mouse::MouseEvent;
 
 const BACKGROUND_TOP: (u8, u8, u8) = (7, 12, 24);
 const BACKGROUND_BOTTOM: (u8, u8, u8) = (16, 29, 52);
 const LOGO_COLOR: (u8, u8, u8) = (94, 190, 255);
 const ACCENT_COLOR: (u8, u8, u8) = (45, 114, 170);
+
+const CURSOR_WIDTH: usize = 12;
+const CURSOR_HEIGHT: usize = 16;
+const CURSOR_MAX_BYTES_PER_PIXEL: usize = 8;
+const CURSOR_SAVE_BYTES: usize =
+    CURSOR_WIDTH * CURSOR_HEIGHT * CURSOR_MAX_BYTES_PER_PIXEL;
+const CURSOR_SHAPE: [u16; CURSOR_HEIGHT] = [
+    0b0000_0000_0001,
+    0b0000_0000_0011,
+    0b0000_0000_0111,
+    0b0000_0000_1111,
+    0b0000_0001_1111,
+    0b0000_0011_1111,
+    0b0000_0111_1111,
+    0b0000_1111_1111,
+    0b0001_1111_1111,
+    0b0000_0111_1111,
+    0b0000_0110_0011,
+    0b0000_1100_0011,
+    0b0001_1000_0011,
+    0b0011_0000_0011,
+    0b0110_0000_0011,
+    0b0100_0000_0001,
+];
 
 /// Draws a small RustOS startup splash directly into the bootloader framebuffer.
 ///
@@ -307,6 +332,7 @@ pub struct DesktopStats {
     pub heap_used: usize,
     pub heap_capacity: usize,
     pub keyboard_ready: bool,
+    pub mouse_ready: bool,
     pub cpu_x64: bool,
     pub cpu_sse2: bool,
     pub cpu_nx: bool,
@@ -340,6 +366,16 @@ pub struct Desktop<'a> {
     menu_selection: usize,
     terminal_x: usize,
     terminal_y: usize,
+    window_offset_x: i32,
+    window_offset_y: i32,
+    dragging_window: bool,
+    cursor_x: usize,
+    cursor_y: usize,
+    cursor_buttons: u8,
+    cursor_visible: bool,
+    cursor_saved_width: usize,
+    cursor_saved_height: usize,
+    cursor_saved: [u8; CURSOR_SAVE_BYTES],
 }
 
 impl<'a> Desktop<'a> {
@@ -374,6 +410,16 @@ impl<'a> Desktop<'a> {
             menu_selection: 0,
             terminal_x: 0,
             terminal_y: 0,
+            window_offset_x: 0,
+            window_offset_y: 0,
+            dragging_window: false,
+            cursor_x: info.width / 2,
+            cursor_y: info.height / 2,
+            cursor_buttons: 0,
+            cursor_visible: false,
+            cursor_saved_width: 0,
+            cursor_saved_height: 0,
+            cursor_saved: [0; CURSOR_SAVE_BYTES],
         };
         desktop.render();
         Some(desktop)
@@ -443,12 +489,63 @@ impl<'a> Desktop<'a> {
         true
     }
 
+    /// Updates the saved-under pointer and handles clicks and title-bar dragging.
+    pub fn handle_mouse(&mut self, event: MouseEvent) {
+        let previous_buttons = self.cursor_buttons;
+        self.restore_cursor();
+
+        let max_x = self.info.width.saturating_sub(1).min(i32::MAX as usize) as i32;
+        let max_y = self.info.height.saturating_sub(1).min(i32::MAX as usize) as i32;
+        self.cursor_x = (self.cursor_x as i32)
+            .saturating_add(i32::from(event.delta_x))
+            .clamp(0, max_x) as usize;
+        self.cursor_y = (self.cursor_y as i32)
+            .saturating_add(i32::from(event.delta_y))
+            .clamp(0, max_y) as usize;
+
+        let left_down = event.buttons & 0x01 != 0;
+        let left_pressed = left_down && previous_buttons & 0x01 == 0;
+        self.cursor_buttons = event.buttons;
+
+        let mut redraw = false;
+        if self.dragging_window {
+            if left_down {
+                if event.delta_x != 0 || event.delta_y != 0 {
+                    let min_offset_x = -16;
+                    let max_offset_x = self.info.width.saturating_sub(86 + 220) as i32;
+                    let min_offset_y = -16;
+                    let max_offset_y = self.info.height.saturating_sub(54 + 150) as i32;
+                    self.window_offset_x = self
+                        .window_offset_x
+                        .saturating_add(i32::from(event.delta_x))
+                        .clamp(min_offset_x, max_offset_x.max(min_offset_x));
+                    self.window_offset_y = self
+                        .window_offset_y
+                        .saturating_add(i32::from(event.delta_y))
+                        .clamp(min_offset_y, max_offset_y.max(min_offset_y));
+                    redraw = true;
+                }
+            } else {
+                self.dragging_window = false;
+            }
+        } else if left_pressed {
+            redraw = self.pointer_press();
+        }
+
+        if redraw {
+            self.render();
+        } else {
+            self.draw_cursor();
+        }
+    }
+
     /// Echoes a key into the terminal window when it is open.
     pub fn push_key_event(&mut self, event: KeyEvent) {
         if !self.is_terminal() || !event.pressed {
             return;
         }
 
+        self.restore_cursor();
         match event.key {
             Key::Character(character) => self.terminal_put_character(character),
             Key::Enter => self.terminal_put_character('\n'),
@@ -460,12 +557,15 @@ impl<'a> Desktop<'a> {
             }
             _ => {}
         }
+        self.draw_cursor();
     }
 
     /// Clears terminal output without hiding the desktop window.
     pub fn clear(&mut self) {
+        self.restore_cursor();
         if self.is_terminal() {
             self.render_terminal_body();
+            self.draw_cursor();
         } else {
             self.render();
         }
@@ -487,6 +587,7 @@ impl<'a> Desktop<'a> {
     }
 
     fn render(&mut self) {
+        self.restore_cursor();
         self.draw_wallpaper();
         self.draw_top_bar();
         self.draw_dock();
@@ -522,6 +623,7 @@ impl<'a> Desktop<'a> {
         if self.menu_open {
             self.draw_start_menu();
         }
+        self.draw_cursor();
     }
 
     fn draw_wallpaper(&mut self) {
@@ -649,8 +751,10 @@ impl<'a> Desktop<'a> {
     }
 
     fn window_bounds(&self) -> (usize, usize, usize, usize) {
-        let x = 86;
-        let y = 54;
+        let max_x = self.info.width.saturating_sub(220) as i32;
+        let max_y = self.info.height.saturating_sub(160) as i32;
+        let x = (86_i32 + self.window_offset_x).clamp(70, max_x.max(70)) as usize;
+        let y = (54_i32 + self.window_offset_y).clamp(38, max_y.max(38)) as usize;
         let width = self.info.width.saturating_sub(x + 24);
         let height = self.info.height.saturating_sub(y + 108);
         (x, y, width, height)
@@ -806,15 +910,13 @@ impl<'a> Desktop<'a> {
         );
         line_y += 22;
 
-        draw_text(
-            self.buffer,
-            self.info,
-            text_x,
-            line_y,
-            if self.stats.keyboard_ready { "KEYBOARD: PS/2 READY" } else { "KEYBOARD: NOT DETECTED" },
-            1,
-            (218, 234, 248),
-        );
+        let input_status = match (self.stats.keyboard_ready, self.stats.mouse_ready) {
+            (true, true) => "KEYBOARD: READY | MOUSE: READY",
+            (true, false) => "KEYBOARD: READY | MOUSE: NOT FOUND",
+            (false, true) => "KEYBOARD: NOT FOUND | MOUSE: READY",
+            (false, false) => "INPUT DEVICES: NOT DETECTED",
+        };
+        draw_text(self.buffer, self.info, text_x, line_y, input_status, 1, (218, 234, 248));
         line_y += 22;
         draw_text(
             self.buffer,
@@ -990,6 +1092,218 @@ impl<'a> Desktop<'a> {
         draw_rect(self.buffer, self.info, px, py, 6, 8, (5, 11, 19));
     }
 
+    fn pointer_press(&mut self) -> bool {
+        let px = self.cursor_x;
+        let py = self.cursor_y;
+
+        if self.menu_open {
+            let menu_x = 84;
+            let menu_y = self.info.height.saturating_sub(298);
+            if px >= menu_x + 10 && px < menu_x + 270 {
+                for index in 0..5 {
+                    let item_y = menu_y + 52 + index * 34;
+                    if py >= item_y.saturating_sub(5) && py < item_y + 23 {
+                        self.menu_selection = index;
+                        self.open_menu_selection();
+                        return true;
+                    }
+                }
+            }
+            self.menu_open = false;
+            return true;
+        }
+
+        let taskbar_y = self.info.height.saturating_sub(42);
+        if px >= 12 && px < 98 && py >= taskbar_y + 7 && py < taskbar_y + 35 {
+            self.menu_open = !self.menu_open;
+            self.menu_selection = 0;
+            return true;
+        }
+
+        for index in 0..6 {
+            let item_y = 64 + index * 64;
+            if px >= 12 && px < 70 && py >= item_y && py < item_y + 56 {
+                self.page = match index {
+                    0 => DesktopPage::Home,
+                    1 => DesktopPage::System,
+                    2 => DesktopPage::Files,
+                    3 => DesktopPage::Browser,
+                    4 => DesktopPage::Writer,
+                    _ => DesktopPage::Terminal,
+                };
+                self.menu_open = false;
+                self.dragging_window = false;
+                if self.is_terminal() {
+                    self.terminal_x = 0;
+                    self.terminal_y = 0;
+                }
+                return true;
+            }
+        }
+
+        if self.page == DesktopPage::Home {
+            let (x, y, width, _) = self.window_bounds();
+            let card_x = x + 28;
+            let card_y = y + 184;
+            let gap = 12;
+            let card_width = width.saturating_sub(80) / 3;
+            let card_height = 62;
+
+            if card_width == 0 {
+                return false;
+            }
+
+            for index in 0..6 {
+                let left = card_x + (index % 3) * (card_width + gap);
+                let top = card_y + (index / 3) * (card_height + 12);
+                if px >= left
+                    && px < left.saturating_add(card_width)
+                    && py >= top
+                    && py < top + card_height
+                {
+                    if index == 5 {
+                        self.menu_open = true;
+                        self.menu_selection = 0;
+                    } else {
+                        self.page = match index {
+                            0 => DesktopPage::System,
+                            1 => DesktopPage::Files,
+                            2 => DesktopPage::Browser,
+                            3 => DesktopPage::Writer,
+                            _ => DesktopPage::Terminal,
+                        };
+                        if self.is_terminal() {
+                            self.terminal_x = 0;
+                            self.terminal_y = 0;
+                        }
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        let (x, y, width, _) = self.window_bounds();
+        let close_left = x + width.saturating_sub(60);
+        if px >= close_left
+            && px < x.saturating_add(width)
+            && py >= y
+            && py < y + 34
+        {
+            self.page = DesktopPage::Home;
+            self.dragging_window = false;
+            return true;
+        }
+
+        if px >= x
+            && px < close_left
+            && py >= y
+            && py < y + 34
+        {
+            self.dragging_window = true;
+            return true;
+        }
+
+        false
+    }
+
+    fn restore_cursor(&mut self) {
+        if !self.cursor_visible {
+            return;
+        }
+
+        let bytes_per_pixel = self.info.bytes_per_pixel;
+        if bytes_per_pixel == 0 || bytes_per_pixel > CURSOR_MAX_BYTES_PER_PIXEL {
+            self.cursor_visible = false;
+            return;
+        }
+
+        let width = self.cursor_saved_width;
+        let height = self.cursor_saved_height;
+        let saved = &self.cursor_saved;
+        let buffer = &mut self.buffer;
+
+        for row in 0..height {
+            let screen_start = ((self.cursor_y + row) * self.info.stride + self.cursor_x)
+                * bytes_per_pixel;
+            let saved_start = row * CURSOR_WIDTH * bytes_per_pixel;
+            let byte_count = width * bytes_per_pixel;
+            let screen_end = screen_start.saturating_add(byte_count);
+            let saved_end = saved_start.saturating_add(byte_count);
+
+            if screen_end <= buffer.len() && saved_end <= saved.len() {
+                buffer[screen_start..screen_end]
+                    .copy_from_slice(&saved[saved_start..saved_end]);
+            }
+        }
+
+        self.cursor_visible = false;
+    }
+
+    fn draw_cursor(&mut self) {
+        if !self.stats.mouse_ready || self.info.bytes_per_pixel == 0
+            || self.info.bytes_per_pixel > CURSOR_MAX_BYTES_PER_PIXEL
+        {
+            return;
+        }
+
+        let width = CURSOR_WIDTH.min(self.info.width.saturating_sub(self.cursor_x));
+        let height = CURSOR_HEIGHT.min(self.info.height.saturating_sub(self.cursor_y));
+        if width == 0 || height == 0 {
+            return;
+        }
+
+        let bytes_per_pixel = self.info.bytes_per_pixel;
+        for row in 0..height {
+            for column in 0..width {
+                let screen_start =
+                    ((self.cursor_y + row) * self.info.stride + self.cursor_x + column)
+                        * bytes_per_pixel;
+                let saved_start = (row * CURSOR_WIDTH + column) * bytes_per_pixel;
+                let screen_end = screen_start.saturating_add(bytes_per_pixel);
+                let saved_end = saved_start.saturating_add(bytes_per_pixel);
+
+                if screen_end <= self.buffer.len() && saved_end <= self.cursor_saved.len() {
+                    self.cursor_saved[saved_start..saved_end]
+                        .copy_from_slice(&self.buffer[screen_start..screen_end]);
+                }
+            }
+        }
+
+        for row in 0..height {
+            let mask = CURSOR_SHAPE[row];
+            for column in 0..width {
+                let bit = 1_u16 << column;
+                if mask & bit == 0 {
+                    continue;
+                }
+
+                let left_or_right = column == 0
+                    || column + 1 >= CURSOR_WIDTH
+                    || mask & (1_u16 << column.saturating_sub(1)) == 0
+                    || mask & (1_u16 << (column + 1)) == 0;
+                let above = row == 0 || CURSOR_SHAPE[row - 1] & bit == 0;
+                let below = row + 1 >= CURSOR_HEIGHT || CURSOR_SHAPE[row + 1] & bit == 0;
+                let color = if left_or_right || above || below {
+                    (5, 10, 18)
+                } else {
+                    (244, 249, 255)
+                };
+                set_pixel(
+                    self.buffer,
+                    self.info,
+                    self.cursor_x + column,
+                    self.cursor_y + row,
+                    color,
+                );
+            }
+        }
+
+        self.cursor_saved_width = width;
+        self.cursor_saved_height = height;
+        self.cursor_visible = true;
+    }
+
     fn draw_start_menu(&mut self) {
         let width = 280;
         let height = 250;
@@ -1023,7 +1337,9 @@ impl<'a> Desktop<'a> {
 
 impl Write for Desktop<'_> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
+        self.restore_cursor();
         self.terminal_write_raw(value);
+        self.draw_cursor();
         Ok(())
     }
 }
