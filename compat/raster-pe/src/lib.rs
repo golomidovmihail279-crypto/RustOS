@@ -1520,7 +1520,7 @@ mod tests {
     #[test]
     fn rejects_iat_slots_outside_the_image_or_misaligned() {
         let mut out_of_range = pe_with_imports();
-        put_u32(&mut out_of_range, 0x210, 0x1FF8);
+        put_u32(&mut out_of_range, 0x210, 0x2000);
         let image = parse_pe(&out_of_range).unwrap();
         assert_eq!(
             image.import_bindings(&out_of_range),
