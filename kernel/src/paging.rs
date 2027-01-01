@@ -9,7 +9,10 @@ use x86_64::structures::paging::{
     PageTableFlags, PhysFrame, Size4KiB, Translate,
 };
 use x86_64::{PhysAddr, VirtAddr};
-use rustos_user_access_core::{UserAddressSpaceBounds, UserRange, UserRangeError};
+use rustos_user_access_core::{
+    UserAccess, UserAccessError, UserAddressSpaceBounds, UserPagePermissions, UserPageTable,
+    UserRange, UserRangeError,
+};
 
 const PROBE_VIRTUAL_ADDRESS: u64 = 0x0000_4000_0000_0000;
 const PROBE_VALUE: u64 = 0x5255_5354_4F53_5047;
@@ -171,6 +174,98 @@ pub fn initialize(
 
 
 
+/// Read-only page-table view that reports effective x86_64 permissions.
+///
+/// Permission bits are accumulated from every level because a restrictive
+/// PML4/PDPT/PD entry also limits access even when the leaf PTE is permissive.
+struct ProcessPageTableView<'a> {
+    root: &'a PageTable,
+    physical_memory_offset: u64,
+}
+
+impl ProcessPageTableView<'_> {
+    fn next_table(&self, physical_address: u64) -> Option<&PageTable> {
+        let virtual_address = self
+            .physical_memory_offset
+            .checked_add(physical_address)?;
+        let pointer = VirtAddr::new(virtual_address).as_ptr::<PageTable>();
+
+        // SAFETY: every child address comes from a present entry in a page
+        // table owned by this process address space. The bootloader's physical
+        // memory window maps these page-table frames for the kernel lifetime.
+        Some(unsafe { &*pointer })
+    }
+}
+
+impl UserPageTable for ProcessPageTableView<'_> {
+    fn permissions_for_page(&self, page_address: u64) -> Option<UserPagePermissions> {
+        let mut user_accessible = true;
+        let mut writable = true;
+        let mut executable = true;
+
+        let pml4_entry = &self.root[pml4_index(page_address)];
+        let flags = pml4_entry.flags();
+        if !flags.contains(PageTableFlags::PRESENT)
+            || flags.contains(PageTableFlags::HUGE_PAGE)
+        {
+            return None;
+        }
+        user_accessible &= flags.contains(PageTableFlags::USER_ACCESSIBLE);
+        writable &= flags.contains(PageTableFlags::WRITABLE);
+        executable &= !flags.contains(PageTableFlags::NO_EXECUTE);
+
+        let pdpt = self.next_table(pml4_entry.addr().as_u64())?;
+        let pdpt_entry = &pdpt[((page_address >> 30) & 0x1FF) as usize];
+        let flags = pdpt_entry.flags();
+        if !flags.contains(PageTableFlags::PRESENT) {
+            return None;
+        }
+        user_accessible &= flags.contains(PageTableFlags::USER_ACCESSIBLE);
+        writable &= flags.contains(PageTableFlags::WRITABLE);
+        executable &= !flags.contains(PageTableFlags::NO_EXECUTE);
+        if flags.contains(PageTableFlags::HUGE_PAGE) {
+            return Some(UserPagePermissions::new(
+                user_accessible,
+                writable,
+                executable,
+            ));
+        }
+
+        let pd = self.next_table(pdpt_entry.addr().as_u64())?;
+        let pd_entry = &pd[((page_address >> 21) & 0x1FF) as usize];
+        let flags = pd_entry.flags();
+        if !flags.contains(PageTableFlags::PRESENT) {
+            return None;
+        }
+        user_accessible &= flags.contains(PageTableFlags::USER_ACCESSIBLE);
+        writable &= flags.contains(PageTableFlags::WRITABLE);
+        executable &= !flags.contains(PageTableFlags::NO_EXECUTE);
+        if flags.contains(PageTableFlags::HUGE_PAGE) {
+            return Some(UserPagePermissions::new(
+                user_accessible,
+                writable,
+                executable,
+            ));
+        }
+
+        let pt = self.next_table(pd_entry.addr().as_u64())?;
+        let pt_entry = &pt[((page_address >> 12) & 0x1FF) as usize];
+        let flags = pt_entry.flags();
+        if !flags.contains(PageTableFlags::PRESENT) {
+            return None;
+        }
+        user_accessible &= flags.contains(PageTableFlags::USER_ACCESSIBLE);
+        writable &= flags.contains(PageTableFlags::WRITABLE);
+        executable &= !flags.contains(PageTableFlags::NO_EXECUTE);
+
+        Some(UserPagePermissions::new(
+            user_accessible,
+            writable,
+            executable,
+        ))
+    }
+}
+
 /// A separate PML4 root that shares only the supervisor kernel mappings needed
 /// by the current kernel image, stack, heap, physical-memory window, and VM
 /// reservations. User space occupies a different lower-half PML4 slot.
@@ -236,6 +331,38 @@ impl ProcessAddressSpace {
         mapper.translate_addr(VirtAddr::new(self.kernel_stack_address)).is_some()
             && mapper.translate_addr(VirtAddr::new(self.kernel_code_address)).is_some()
             && mapper.translate_addr(VirtAddr::new(self.kernel_heap_address)).is_some()
+    }
+
+    /// Validates a user buffer against every effective page-table permission.
+    ///
+    /// The walk checks USER, WRITABLE, and NX bits at all paging levels,
+    /// including huge-page entries. It never dereferences the supplied buffer.
+    /// Page-table mutation must remain serialized until any later copy finishes.
+    pub fn validate_user_buffer_access(
+        &self,
+        physical_memory_offset: u64,
+        address: u64,
+        length: u64,
+        access: UserAccess,
+    ) -> Result<UserRange, UserAccessError> {
+        let physical_offset = VirtAddr::new(physical_memory_offset);
+        let root_virtual = physical_offset + self.root_frame.start_address().as_u64();
+
+        // SAFETY: this root frame is owned by the address space and remains
+        // mapped through the bootloader's physical-memory window.
+        let root = unsafe { &*root_virtual.as_ptr::<PageTable>() };
+        let page_table = ProcessPageTableView {
+            root,
+            physical_memory_offset,
+        };
+
+        rustos_user_access_core::validate_user_buffer_access(
+            self.user_bounds,
+            address,
+            length,
+            access,
+            &page_table,
+        )
     }
 
     /// Confirms shared kernel PML4 entries are supervisor-only. Lower-level
