@@ -781,6 +781,30 @@ mod tests {
         file
     }
 
+    fn pe_with_two_imports() -> Vec<u8> {
+        let mut file = valid_pe();
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 8, 0x1100);
+        put_u32(&mut file, OPTIONAL_OFFSET + 112 + 12, 40);
+
+        // One IMAGE_IMPORT_DESCRIPTOR, followed by its null terminator.
+        put_u32(&mut file, 0x300, 0x1140);
+        put_u32(&mut file, 0x30C, 0x1130);
+        put_u32(&mut file, 0x310, 0x1180);
+        file[0x330..0x33F].copy_from_slice(b"KERNELBASE.dll\\0");
+
+        // Two lookup entries and a zero terminator.
+        put_u64(&mut file, 0x340, 0x1160);
+        put_u64(&mut file, 0x348, 0x1170);
+        put_u64(&mut file, 0x350, 0);
+        put_u16(&mut file, 0x360, 7);
+        file[0x362..0x367].copy_from_slice(b"Sleep");
+        file[0x367] = 0;
+        put_u16(&mut file, 0x370, 8);
+        file[0x372..0x379].copy_from_slice(b"Missing");
+        file[0x379] = 0;
+        file
+    }
+
     fn pe_with_export(
         name: &[u8],
         target_rva: u32,
@@ -853,23 +877,24 @@ mod tests {
     }
 
     #[test]
-    fn failed_import_resolution_does_not_partially_patch_the_iat() {
-        let kernelbase = pe_with_export(b"Beep", 0x1000, None);
+    fn failed_import_resolution_does_not_partially_patch_any_iat_slot() {
+        let kernelbase = pe_with_export(b"Sleep", 0x1000, None);
         let mut catalog = ModuleCatalog::new();
         catalog
             .register_module(b"KERNELBASE", &kernelbase, 0x0000_0001_8000_0000)
             .unwrap();
 
-        let file = pe_with_import_thunk(0x1160, Some(b"Sleep"));
+        let file = pe_with_two_imports();
         let mut image = map_pe32_plus(&file, PREFERRED_BASE).unwrap();
-        let before = image.bytes()[0x1150..0x1158].to_vec();
+        assert_eq!(image.unresolved_import_count(), 2);
+        let before = image.bytes()[0x1180..0x1190].to_vec();
 
         assert_eq!(
             super::bind_import_address_table(&file, &mut image, &catalog),
             Err(super::IatBindError::Export(ExportResolveError::ExportNotFound))
         );
-        assert_eq!(&image.bytes()[0x1150..0x1158], before.as_slice());
-        assert_eq!(image.unresolved_import_count(), 1);
+        assert_eq!(&image.bytes()[0x1180..0x1190], before.as_slice());
+        assert_eq!(image.unresolved_import_count(), 2);
     }
 
     #[test]
