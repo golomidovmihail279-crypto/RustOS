@@ -328,31 +328,46 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
 
     let user_page_read_write_ok = {
-        let _activation = isolated_address_space.activate();
-        let pointer = isolated_address_space.user_probe_address() as *mut u64;
+        let expected = 0x5553_4552_5350_4143_u64;
+        let source = expected.to_le_bytes();
+        let write_ok = isolated_address_space
+            .copy_to_user(
+                physical_offset,
+                paging::USER_PROBE_VIRTUAL_ADDRESS,
+                &source,
+                security_features.smap,
+            )
+            .is_ok();
 
-        if security_features.smap {
-            // SAFETY: the CPU advertised SMAP and the kernel enabled CR4.SMAP.
-            unsafe { core::arch::asm!("stac", options(nostack)) };
-        }
+        let mut observed = [0_u8; 8];
+        let read_ok = isolated_address_space
+            .copy_from_user(
+                physical_offset,
+                paging::USER_PROBE_VIRTUAL_ADDRESS,
+                &mut observed,
+                security_features.smap,
+            )
+            .is_ok();
 
-        // SAFETY: the private page is mapped PRESENT | USER | WRITABLE | NX
-        // in the currently active CR3. STAC/CLAC brackets access when SMAP is on.
-        let value = unsafe {
-            pointer.write_volatile(0x5553_4552_5350_4143);
-            pointer.read_volatile()
-        };
-
-        if security_features.smap {
-            // SAFETY: paired with STAC above; restore supervisor access policy.
-            unsafe { core::arch::asm!("clac", options(nostack)) };
-        }
-
-        value == 0x5553_4552_5350_4143
+        write_ok && read_ok && u64::from_le_bytes(observed) == expected
     };
+
+    let mut rejected_copy_buffer = [0_u8; 8];
+    let user_copy_unmapped_rejected = matches!(
+        isolated_address_space.copy_from_user(
+            physical_offset,
+            paging::USER_PROBE_VIRTUAL_ADDRESS + 4096 - 4,
+            &mut rejected_copy_buffer,
+            security_features.smap,
+        ),
+        Err(UserAccessError::UnmappedPage)
+    );
 
     if !user_page_read_write_ok {
         panic!("Private user page read/write probe failed");
+    }
+    if !user_copy_unmapped_rejected {
+        panic!("User copy accepted an unmapped cross-page buffer");
     }
 
     let user_probe_buffer_valid = isolated_address_space
@@ -486,11 +501,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         let _ = writeln!(output, "RUSTOS_USER_RANGE_READY");
         let _ = writeln!(
             output,
-            "User page access: read: {}, write: {}, NX execute rejected: {}, unmapped cross-page rejected: {}",
+            "User page access: read: {}, write: {}, NX execute rejected: {}, unmapped cross-page rejected: {}, safe copy round-trip: {}, unsafe copy rejected: {}",
             user_probe_read_valid,
             user_probe_write_valid,
             user_probe_execute_rejected,
-            user_unmapped_cross_page_rejected
+            user_unmapped_cross_page_rejected,
+            user_page_read_write_ok,
+            user_copy_unmapped_rejected
         );
         let _ = writeln!(output, "RUSTOS_USER_PAGE_ACCESS_READY");
         let _ = writeln!(output, "Architecture: x86_64");
