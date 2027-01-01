@@ -10,6 +10,8 @@ pub const MAX_IMAGE_SIZE_BYTES: usize = 128 * 1024 * 1024;
 /// Windows x86_64 user address space must remain in the lower canonical half.
 const MAX_USER_ADDRESS: u64 = 0x0000_8000_0000_0000;
 const WINDOWS_ALLOCATION_GRANULARITY: u64 = 0x1_0000;
+/// Keep image mappings out of the null/low-reserved portion of user space.
+const MIN_USER_ADDRESS: u64 = 0x0000_0000_0001_0000;
 
 /// Errors returned while validating and mapping a PE image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,7 +290,8 @@ impl ModuleCatalog {
         }
         validate_sections(&image).map_err(|_| ExportResolveError::InvalidModuleImage)?;
 
-        if load_base % WINDOWS_ALLOCATION_GRANULARITY != 0
+        if load_base < MIN_USER_ADDRESS
+            || load_base % WINDOWS_ALLOCATION_GRANULARITY != 0
             || image.section_alignment == 0
             || load_base % u64::from(image.section_alignment) != 0
         {
@@ -401,7 +404,8 @@ impl ModuleCatalog {
                     .load_base
                     .checked_add(u64::from(*rva))
                     .ok_or(ExportResolveError::AddressOverflow)?;
-                if address >= MAX_USER_ADDRESS
+                if address < MIN_USER_ADDRESS
+                    || address >= MAX_USER_ADDRESS
                     || u64::from(*rva) >= u64::from(module.image_size)
                 {
                     return Err(ExportResolveError::InvalidModuleImage);
@@ -739,6 +743,17 @@ mod tests {
         assert_eq!(ordinal.module_name, b"kernelbase.dll");
         assert_eq!(ordinal.address, 0x0000_0001_8000_1000);
         assert_eq!(ordinal.forwarder_count, 1);
+    }
+
+    #[test]
+    fn rejects_module_bases_in_the_reserved_low_user_range() {
+        let image = pe_with_export(b"Run", 0x1000, None);
+        let mut catalog = ModuleCatalog::new();
+        assert_eq!(
+            catalog.register_module(b"low.dll", &image, 0),
+            Err(ExportResolveError::InvalidLoadBase)
+        );
+        assert!(catalog.is_empty());
     }
 
     #[test]
