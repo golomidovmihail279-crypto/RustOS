@@ -1753,6 +1753,21 @@ mod syscall_abi_tests {
     }
 
     #[test]
+    fn syscall_frames_and_returns_have_stable_c_layouts() {
+        assert_eq!(core::mem::size_of::<RasterSyscallFrame>(), 88);
+        assert_eq!(core::mem::offset_of!(RasterSyscallFrame, number), 0);
+        assert_eq!(core::mem::offset_of!(RasterSyscallFrame, arguments), 8);
+        assert_eq!(core::mem::offset_of!(RasterSyscallFrame, user_instruction_pointer), 56);
+        assert_eq!(core::mem::offset_of!(RasterSyscallFrame, user_stack_pointer), 64);
+        assert_eq!(core::mem::offset_of!(RasterSyscallFrame, user_flags), 72);
+        assert_eq!(core::mem::offset_of!(RasterSyscallFrame, user_code_selector), 80);
+        assert_eq!(core::mem::offset_of!(RasterSyscallFrame, user_stack_selector), 82);
+        assert_eq!(core::mem::offset_of!(RasterSyscallFrame, reserved), 84);
+        assert_eq!(core::mem::size_of::<RasterSyscallReturn>(), 16);
+        assert_eq!(core::mem::offset_of!(RasterSyscallReturn, value), 8);
+    }
+
+    #[test]
     fn reports_the_private_abi_version_without_a_kernel_service() {
         let mut services = MockServices::default();
         let result = dispatch_raster_syscall(
