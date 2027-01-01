@@ -1,0 +1,9 @@
+[package]
+name = "rustos-shell-core"
+version = "0.1.0"
+edition = "2024"
+description = "Fixed-capacity no_std command input and parsing for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
