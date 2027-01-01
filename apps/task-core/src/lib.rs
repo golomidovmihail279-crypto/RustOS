@@ -1,8 +1,18 @@
 #![no_std]
 
+use rustos_security_core::{CapabilityTable, PrincipalId};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TaskId(u64);
-impl TaskId { pub const fn get(self) -> u64 { self.0 } }
+impl TaskId {
+    pub const fn get(self) -> u64 { self.0 }
+
+    /// Returns the stable security principal assigned to this scheduler task.
+    /// Task IDs are monotonically allocated and are never reused.
+    pub const fn principal(self) -> PrincipalId {
+        PrincipalId::new(self.0)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskState { Ready, Running, Blocked, Exited }
@@ -96,6 +106,9 @@ impl<const N: usize> Scheduler<N> {
         Ok(())
     }
 
+    /// Marks the running task as exited. This is scheduler-state bookkeeping
+    /// only; it does not revoke security capabilities. Kernel exit paths should
+    /// use terminate_current_with_capabilities when a capability table exists.
     pub fn exit_current(&mut self) -> Result<TaskId, SchedulerError> {
         let slot = self.current_slot.ok_or(SchedulerError::NoRunningTask)?;
         let task = self.tasks[slot].as_mut().ok_or(SchedulerError::NoRunningTask)?;
@@ -103,6 +116,18 @@ impl<const N: usize> Scheduler<N> {
         task.state = TaskState::Exited;
         self.current_slot = None;
         Ok(task.id)
+    }
+
+    /// Terminates the current task and revokes every capability owned by it.
+    /// Capabilities explicitly delegated to another principal remain valid;
+    /// resource owners can revoke those separately with revoke_resource.
+    pub fn terminate_current_with_capabilities<const C: usize>(
+        &mut self,
+        capabilities: &mut CapabilityTable<C>,
+    ) -> Result<TaskId, SchedulerError> {
+        let id = self.exit_current()?;
+        capabilities.revoke_subject(id.principal());
+        Ok(id)
     }
 
     /// Frees a scheduler slot after a task has exited.
@@ -146,6 +171,7 @@ impl<const N: usize> Default for Scheduler<N> {
 #[cfg(test)]
 mod tests {
     use super::{Scheduler, SchedulerError, TaskState};
+    use rustos_security_core::{CapabilityError, CapabilityTable, ResourceId, Rights};
 
     #[test]
     fn selects_ready_tasks_in_round_robin_order() {
@@ -218,6 +244,77 @@ mod tests {
         assert_eq!(s.wake(id), Err(SchedulerError::TaskNotBlocked));
         assert_eq!(s.reap(id), Err(SchedulerError::TaskNotExited));
         assert_eq!(s.snapshot(super::TaskId(999)), Err(SchedulerError::UnknownTask));
+    }
+
+
+    #[test]
+    fn task_ids_map_to_stable_unique_security_principals() {
+        let mut scheduler = Scheduler::<2>::new();
+        let first = scheduler.spawn().unwrap();
+        let second = scheduler.spawn().unwrap();
+
+        assert_eq!(first.principal().value(), first.get());
+        assert_eq!(first.principal(), first.principal());
+        assert_ne!(first.principal(), second.principal());
+    }
+
+    #[test]
+    fn task_termination_revokes_owned_capabilities_and_keeps_delegated_rights() {
+        let mut scheduler = Scheduler::<2>::new();
+        let first = scheduler.spawn().unwrap();
+        let second = scheduler.spawn().unwrap();
+        let file = ResourceId::new(0x10);
+        let device = ResourceId::new(0x20);
+
+        let mut capabilities = CapabilityTable::<8>::new();
+        let owner_handle = capabilities
+            .grant(first.principal(), file, Rights::READ.union(Rights::WRITE))
+            .unwrap();
+        let delegated_handle = capabilities
+            .delegate(owner_handle, first.principal(), second.principal(), Rights::READ)
+            .unwrap();
+        let second_handle = capabilities
+            .grant(second.principal(), device, Rights::CONTROL)
+            .unwrap();
+
+        assert_eq!(scheduler.schedule_next(), Some(first));
+        assert_eq!(
+            scheduler.terminate_current_with_capabilities(&mut capabilities),
+            Ok(first)
+        );
+        assert_eq!(scheduler.snapshot(first).unwrap().state, TaskState::Exited);
+
+        assert_eq!(
+            capabilities.check(owner_handle, first.principal(), file, Rights::READ),
+            Err(CapabilityError::StaleHandle)
+        );
+        assert_eq!(
+            capabilities.check(delegated_handle, second.principal(), file, Rights::READ),
+            Ok(())
+        );
+        assert_eq!(
+            capabilities.check(second_handle, second.principal(), device, Rights::CONTROL),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn termination_without_a_running_task_does_not_change_capabilities() {
+        let mut scheduler = Scheduler::<1>::new();
+        let task = scheduler.spawn().unwrap();
+        let mut capabilities = CapabilityTable::<1>::new();
+        let resource = ResourceId::new(0x30);
+        let handle = capabilities.grant(task.principal(), resource, Rights::READ).unwrap();
+
+        assert_eq!(
+            scheduler.terminate_current_with_capabilities(&mut capabilities),
+            Err(SchedulerError::NoRunningTask)
+        );
+        assert_eq!(capabilities.active_count(), 1);
+        assert_eq!(
+            capabilities.check(handle, task.principal(), resource, Rights::READ),
+            Ok(())
+        );
     }
 
     #[test]

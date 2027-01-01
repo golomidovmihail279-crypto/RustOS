@@ -19,7 +19,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - QEMU launcher and Rust-based QEMU smoke test that validates boot, keyboard-controller initialization, reusable heap, physical frame map, a real 4-KiB virtual-to-physical mapping with read/write verification, and PIT interrupt.
 - Initial no_std Rust HTML tokenizer with unit tests.
 - A fixed-capacity no_std virtual address-space manager connected to the kernel page-table layer. QEMU checks a real two-page supervisor mapping with writable/NX permissions, unmapped guard pages, volatile read/write verification, and physical-frame ownership. Private process address spaces and user mappings are not implemented.
-- A standalone no_std capability policy core with opaque generation handles bound to principals, per-resource permissions, subset-only cross-principal delegation, stale-handle rejection, per-process revocation, and resource-wide revocation. Kernel service integration is still pending.
+- A standalone no_std capability policy core with opaque generation handles bound to principals, per-resource permissions, subset-only cross-principal delegation, stale-handle rejection, per-process revocation, and resource-wide revocation. The task scheduling policy maps non-reused TaskIds to security principals and revokes task-owned capabilities on its explicit termination path. Kernel syscall and service integration is still pending.
 - Initial no_std Rust document model, UTF-8 text editing, and approximate Writer page pagination.
 - GitHub Actions build, unit-test, and QEMU boot-test workflow.
 

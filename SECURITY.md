@@ -16,7 +16,7 @@ No security control is considered complete until it has an implementation, negat
 - The VM policy rejects writable+executable regions. Kernel data mappings use NX; guard pages remain unmapped.
 - The QEMU smoke test requires the NX and write-protect indicators to be present in the serial boot log.
 - The kernel installs a dedicated 16-KiB double-fault stack through the x86_64 TSS/IST and checks that setup during QEMU boot.
-- The standalone rustos-security-core crate provides a fixed-capacity capability table with opaque generation handles bound to a specific principal, per-resource rights, subset-only cross-principal delegation, per-process revocation, and resource-wide revocation. This policy core is tested but is not yet connected to kernel system calls, files, or devices.
+- The standalone rustos-security-core crate provides a fixed-capacity capability table with opaque generation handles bound to a specific principal, per-resource rights, subset-only cross-principal delegation, per-process revocation, and resource-wide revocation. The task scheduling policy maps non-reused TaskIds to these principals and exposes a termination operation that revokes capabilities owned by the exiting task. These are policy-layer controls, not yet kernel syscall or hardware-resource enforcement.
 
 These protections reduce memory-corruption impact. They do not prove the absence of bugs, and they do not isolate applications because user-mode processes do not exist yet.
 
