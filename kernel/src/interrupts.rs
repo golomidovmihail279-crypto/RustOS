@@ -16,6 +16,8 @@ const SLAVE_PIC_DATA: u16 = 0xA1;
 const TIMER_VECTOR: u8 = 32;
 const KEYBOARD_VECTOR: u8 = 33;
 const MOUSE_VECTOR: u8 = 44;
+#[cfg(feature = "ring3-smoke")]
+const SYSCALL_TEST_VECTOR: u8 = 0x80;
 pub const TIMER_FREQUENCY_HZ: u32 = 100;
 const PIT_INPUT_HZ: u32 = 1_193_182;
 
@@ -41,6 +43,10 @@ pub fn init(keyboard_enabled: bool, mouse_enabled: bool) {
             .set_privilege_level(PrivilegeLevel::Ring3);
         #[cfg(not(feature = "ring3-smoke"))]
         idt.breakpoint.set_handler_fn(breakpoint_handler);
+        #[cfg(feature = "ring3-smoke")]
+        idt[SYSCALL_TEST_VECTOR]
+            .set_handler_fn(syscall_test_handler)
+            .set_privilege_level(PrivilegeLevel::Ring3);
         idt.invalid_opcode.set_handler_fn(fatal_exception);
         idt.device_not_available.set_handler_fn(fatal_exception);
         idt.double_fault
@@ -99,6 +105,21 @@ extern "x86-interrupt" fn mouse_interrupt_handler(_frame: InterruptStackFrame) {
     unsafe {
         send_eoi(12);
     }
+}
+
+#[cfg(feature = "ring3-smoke")]
+extern "x86-interrupt" fn syscall_test_handler(frame: InterruptStackFrame) {
+    if frame.code_segment.rpl() == PrivilegeLevel::Ring3 {
+        if let Some(mut output) = crate::serial() {
+            let _ = writeln!(
+                output,
+                "RUSTOS_SYSCALL_GATE_READY cs={:?}",
+                frame.code_segment
+            );
+        }
+    }
+    // Returning from this interrupt gate executes IRETQ and resumes the user
+    // instruction stream. The next INT3 in the probe verifies that return.
 }
 
 extern "x86-interrupt" fn breakpoint_handler(_frame: InterruptStackFrame) {
