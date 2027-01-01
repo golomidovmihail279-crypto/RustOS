@@ -50,7 +50,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Map, read/write, unmap, and recycle one kernel-owned 4-KiB page with TLB invalidation
 - [x] Add a no_std address-space region core with fixed-capacity first-fit allocation, overlap checks, guard reservations, and W^X permission validation
 - [x] Connect the address-space region manager to active kernel page-table operations; allocate/release supervisor pages with physical frames and NX permissions
-- [ ] Add private address spaces, CR3 switching, page-fault handling, and safe user/kernel page permissions
+- [x] Create and QEMU-test a separate PML4 root with supervisor-only shared kernel mappings and a private user probe page
+- [ ] Add per-process address-space ownership/destruction, general user-page mapping, page-fault handling, and SMP-safe permission enforcement
 - [ ] Complete virtual-memory management: address spaces, page faults, general mapping APIs, and user mappings
 - [x] Basic interrupt descriptor table and common exception handlers
 - [x] PIT timer at 100 Hz on the legacy 8259 PIC
