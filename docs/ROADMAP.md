@@ -25,7 +25,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Enable supervisor write-protect (CR0.WP) before kernel allocations
 - [x] Enable SMEP and SMAP when the CPU advertises support
 - [x] Add a dedicated 16-KiB double-fault interrupt stack through the TSS/IST, allocated as writable/NX VM pages with unmapped guard pages on both sides
-- [x] Add a VM-backed 32-KiB kernel task stack allocator with unmapped guard pages and a canary check (reserved for future tasks; not yet used by context switching)
+- [x] Add a VM-backed 32-KiB kernel task stack allocator with unmapped guard pages and a canary check, including a boot-time corruption-detection test (reserved for future tasks; not yet used by context switching)
 - [ ] Add live stack-canary checks on context switches and guarded user stacks
 - [ ] Enforce W^X across every kernel and user mapping through one page-permission API
 - [ ] Add private user address spaces, SMEP/SMAP-aware user-copy routines, and strict syscall validation

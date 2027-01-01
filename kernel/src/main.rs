@@ -271,7 +271,22 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     let kernel_task_stack_guards_ready =
         kernel_task_stack.guards_unmapped(physical_offset);
-    let kernel_task_stack_canary_ready = kernel_task_stack.canary_intact();
+
+    // This stack is reserved but not active, so deliberately corrupt and then
+    // restore its sentinel to prove the checker detects a damaged canary.
+    let kernel_task_stack_canary_ready = {
+        let canary_ptr = kernel_task_stack.base() as *mut u64;
+        // SAFETY: this is the low canary word in a newly allocated stack that
+        // is not being used as RSP. The mapping is writable and kernel-owned.
+        let original = unsafe { canary_ptr.read_volatile() };
+        let initially_intact = kernel_task_stack.canary_intact();
+        // SAFETY: test-only corruption of this inactive stack's sentinel.
+        unsafe { canary_ptr.write_volatile(original ^ 0xFFFF_FFFF_FFFF_FFFF) };
+        let corruption_detected = !kernel_task_stack.canary_intact();
+        // SAFETY: restore the original sentinel before the stack can be used.
+        unsafe { canary_ptr.write_volatile(original) };
+        initially_intact && corruption_detected && kernel_task_stack.canary_intact()
+    };
     if !kernel_task_stack_guards_ready || !kernel_task_stack_canary_ready {
         panic!("Guarded kernel task stack verification failed");
     }
@@ -305,7 +320,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         let _ = writeln!(output, "RUSTOS_DOUBLE_FAULT_IST_READY");
         let _ = writeln!(
             output,
-            "Kernel task stack: {} bytes, guard pages unmapped: {}, canary: {}",
+            "Kernel task stack: {} bytes, guard pages unmapped: {}, canary intact and corruption detected: {}",
             kernel_task_stack.size(),
             kernel_task_stack_guards_ready,
             kernel_task_stack_canary_ready

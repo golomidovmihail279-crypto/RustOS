@@ -126,7 +126,7 @@ fn main() -> ExitCode {
                     kernel_stack_configuration_ready =
                         line.contains("32768 bytes")
                             && line.contains("guard pages unmapped: true")
-                            && line.contains("canary: true");
+                            && line.contains("canary intact and corruption detected: true");
                 }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;

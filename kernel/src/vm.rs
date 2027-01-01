@@ -28,7 +28,7 @@ pub enum VmError {
 /// This object describes a reservation; it does not switch RSP or attach the
 /// stack to a running task. The scheduler/context-switch layer must verify the
 /// canary before and after a task runs and must never release a live stack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct KernelStack {
     region: Region,
     top: u64,
