@@ -27,6 +27,10 @@ Security is a release gate, not a claim that the prototype is already hardened. 
 7. **Compatibility runtime:** Raster, a planned Rust-native Windows user-mode compatibility layer. It is not implemented and does not embed Proton, Wine, or a Linux kernel.
 8. **Applications:** Rust browser, Rust office suite, and supported Windows programs through Raster.
 
+## Security policy
+
+A standalone no_std capability core provides opaque generation-checked handles, per-resource rights, subset-only delegation, and revocation. It is not yet enforced by kernel object or system-call entry points; no user-mode process is allowed to access resources until that integration is complete. See [SECURITY.md](../SECURITY.md).
+
 ## Resource policy
 
 The hardware is old and the RAM capacity is unknown. The first UI, browser renderer, and Raster graphics backend will use software rendering. GPU acceleration is optional, not required. The system should stay usable with little RAM and must avoid starting a browser background process until the user opens it.

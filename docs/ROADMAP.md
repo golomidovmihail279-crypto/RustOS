@@ -30,7 +30,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Audit every unsafe block and low-level CPU instruction; document its invariants
 - [ ] Add fuzzing for parsers, filesystem metadata, image loader, and system-call input
 - [ ] Add signed boot/update manifests and rollback protection where the boot platform permits
-- [ ] Add least-privilege driver/service boundaries, default-deny device access, and capability-based handles
+- [x] Implement a no_std capability policy core with default-deny access, subset-only delegation, generation-checked handles, and resource-wide revocation
+- [ ] Connect capability checks to process handles, syscalls, filesystem objects, devices, and IPC
 - [ ] Add disk encryption and secure key handling before storing user data
 - [ ] Add a security regression suite to CI and publish limitations for each supported CPU
 

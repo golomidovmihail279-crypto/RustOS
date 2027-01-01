@@ -1,0 +1,9 @@
+[package]
+name = "rustos-security-core"
+version = "0.1.0"
+edition = "2024"
+description = "no_std capability-based access control core for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"

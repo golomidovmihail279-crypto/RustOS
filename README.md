@@ -19,6 +19,7 @@ RustOS is an experimental operating system whose kernel, drivers, desktop, brows
 - QEMU launcher and Rust-based QEMU smoke test that validates boot, keyboard-controller initialization, reusable heap, physical frame map, a real 4-KiB virtual-to-physical mapping with read/write verification, and PIT interrupt.
 - Initial no_std Rust HTML tokenizer with unit tests.
 - A fixed-capacity no_std virtual address-space manager connected to the kernel page-table layer. QEMU checks a real two-page supervisor mapping with writable/NX permissions, unmapped guard pages, volatile read/write verification, and physical-frame ownership. Private process address spaces and user mappings are not implemented.
+- A standalone no_std capability policy core with opaque generation handles, per-resource permissions, subset-only delegation, stale-handle rejection, and resource-wide revocation. Kernel service integration is still pending.
 - Initial no_std Rust document model, UTF-8 text editing, and approximate Writer page pagination.
 - GitHub Actions build, unit-test, and QEMU boot-test workflow.
 
@@ -55,7 +56,7 @@ Run the automated boot check (QEMU must be installed):
 
 Run unit tests for the browser, office, input, and Raster PE-parser foundations:
 
-    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-vm-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package raster-pe --package raster-loader
+    cargo test --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-vm-core --package rustos-security-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package raster-pe --package raster-loader
 
 GitHub Actions runs the build, tests, and QEMU check on pushes and pull requests. A successful run uploads the BIOS image as a short-lived workflow artifact.
 
