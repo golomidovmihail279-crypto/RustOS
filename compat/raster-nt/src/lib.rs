@@ -37,7 +37,7 @@ impl NtStatus {
         Self(value)
     }
 
-    pub const fn raw(self) -> u32 {
+    pub const fn raw(self) -> u64 {
         self.0
     }
 
@@ -110,10 +110,10 @@ impl NtObjectRef {
 /// A user-visible handle. The raw value combines a slot index and generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct NtHandle(u32);
+pub struct NtHandle(u64);
 
 impl NtHandle {
-    pub const fn from_raw(raw: u32) -> Self {
+    pub const fn from_raw(raw: u64) -> Self {
         Self(raw)
     }
 
@@ -124,7 +124,8 @@ impl NtHandle {
 
 #[derive(Clone, Copy)]
 struct HandleSlot {
-    generation: u16,
+    generation: u32,
+    retired: bool,
     object: Option<NtObjectRef>,
     access: AccessMask,
 }
@@ -132,14 +133,17 @@ struct HandleSlot {
 impl HandleSlot {
     const EMPTY: Self = Self {
         generation: 1,
+        retired: false,
         object: None,
         access: AccessMask::NONE,
     };
 
     fn advance_generation(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.generation = 1;
+        if let Some(next) = self.generation.checked_add(1) {
+            self.generation = next;
+        } else {
+            // Never wrap a generation: stale handles must not become valid again.
+            self.retired = true;
         }
     }
 }
@@ -165,7 +169,7 @@ impl<const N: usize> HandleTable<N> {
         object: NtObjectRef,
         access: AccessMask,
     ) -> Result<NtHandle, NtStatus> {
-        if N == 0 || N > u16::MAX as usize || object.object_id == 0 {
+        if N == 0 || N > u32::MAX as usize || object.object_id == 0 {
             return Err(NtStatus::INVALID_PARAMETER);
         }
 
@@ -173,7 +177,7 @@ impl<const N: usize> HandleTable<N> {
             .slots
             .iter_mut()
             .enumerate()
-            .find(|(_, slot)| slot.object.is_none())
+            .find(|(_, slot)| slot.object.is_none() && !slot.retired)
         else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
@@ -182,8 +186,8 @@ impl<const N: usize> HandleTable<N> {
         slot.access = access;
 
         let one_based_index =
-            u16::try_from(index + 1).map_err(|_| NtStatus::INVALID_PARAMETER)?;
-        let raw = (u32::from(slot.generation) << 16) | u32::from(one_based_index);
+            u32::try_from(index + 1).map_err(|_| NtStatus::INVALID_PARAMETER)?;
+        let raw = (u64::from(slot.generation) << 32) | u64::from(one_based_index);
         Ok(NtHandle(raw))
     }
 
@@ -258,15 +262,16 @@ impl<const N: usize> Default for HandleTable<N> {
     }
 }
 
-fn decode_handle(handle: NtHandle) -> Result<(usize, u16), NtStatus> {
-    let index = (handle.0 & 0xFFFF) as u16;
-    let generation = (handle.0 >> 16) as u16;
+fn decode_handle(handle: NtHandle) -> Result<(usize, u32), NtStatus> {
+    let index = (handle.0 & 0xFFFF_FFFF) as u32;
+    let generation = (handle.0 >> 32) as u32;
 
     if index == 0 || generation == 0 {
         return Err(NtStatus::INVALID_HANDLE);
     }
 
-    Ok((usize::from(index - 1), generation))
+    let slot_index = usize::try_from(index - 1).map_err(|_| NtStatus::INVALID_HANDLE)?;
+    Ok((slot_index, generation))
 }
 
 /// State of a Raster-managed Windows process.
@@ -674,6 +679,31 @@ mod tests {
         );
         assert_eq!(handles.revoke_all(), 1);
         assert!(handles.is_empty());
+        assert_eq!(
+            handles.lookup(handle, None, AccessMask::NONE),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn handle_generation_exhaustion_retires_the_slot_without_wrapping() {
+        let mut handles = HandleTable::<1>::new();
+        handles.slots[0].generation = u32::MAX;
+        let handle = handles
+            .insert(
+                NtObjectRef::new(ObjectType::Event, 99),
+                AccessMask::SYNCHRONIZE,
+            )
+            .unwrap();
+
+        handles.close(handle).unwrap();
+        assert_eq!(
+            handles.insert(
+                NtObjectRef::new(ObjectType::Event, 100),
+                AccessMask::SYNCHRONIZE,
+            ),
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        );
         assert_eq!(
             handles.lookup(handle, None, AccessMask::NONE),
             Err(NtStatus::INVALID_HANDLE)
