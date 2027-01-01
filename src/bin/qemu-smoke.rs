@@ -67,7 +67,8 @@ fn main() -> ExitCode {
     let mut heap_growth_ready = false;
     let mut paging_ready = false;
     let mut kernel_vm_ready = false;
-    let mut security_ready = false;
+    let mut security_marker_seen = false;
+    let mut required_cpu_protections_ready = false;
     let mut timer_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
@@ -98,7 +99,11 @@ fn main() -> ExitCode {
                     kernel_vm_ready = true;
                 }
                 if line.contains(SECURITY_MARKER) {
-                    security_ready = line.contains("NX=true") && line.contains("WP=true");
+                    security_marker_seen = true;
+                }
+                if line.contains("CPU protections:") {
+                    required_cpu_protections_ready =
+                        line.contains("NX=true") && line.contains("WP=true");
                 }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
@@ -133,14 +138,15 @@ fn main() -> ExitCode {
         && heap_growth_ready
         && paging_ready
         && kernel_vm_ready
-        && security_ready
+        && security_marker_seen
+        && required_cpu_protections_ready
         && timer_ready
     {
         println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, CPU memory protections, and PIT interrupt test: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security: {}, timer IRQ: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, NX/WP: {}, timer IRQ: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -149,7 +155,8 @@ fn main() -> ExitCode {
             frame_map_ready,
             paging_ready,
             kernel_vm_ready,
-            security_ready,
+            security_marker_seen,
+            required_cpu_protections_ready,
             timer_ready
         );
         ExitCode::FAILURE
