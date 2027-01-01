@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod framebuffer;
+mod cpu;
 mod gdt;
 mod interrupts;
 mod keyboard;
@@ -45,6 +46,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // Establish CPU memory protections before creating kernel mappings or heap objects.
     let security_features = security::initialize()
         .unwrap_or_else(|error| panic!("Required CPU memory protection unavailable: {:?}", error));
+    let cpu_info = cpu::CpuInfo::detect();
+    if !cpu_info.supports_kernel_baseline() {
+        panic!("CPU lacks the x86_64 + SSE2 + NX baseline required by RustOS");
+    }
 
     let usable_memory_bytes = boot_info
         .memory_regions
@@ -455,6 +460,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         let _ = writeln!(output, "             RustOS");
         let _ = writeln!(output, "================================");
         let _ = writeln!(output, "Kernel entered successfully.");
+        cpu_info.report(output);
         let _ = writeln!(
             output,
             "CPU protections: NX={}, WP={}, SMEP={}, SMAP={}",
