@@ -60,6 +60,19 @@ impl DirectoryEntry {
     pub fn short_name(&self) -> &[u8; 11] { &self.short_name }
 }
 
+
+/// Result of replacing a file using copy-on-write cluster allocation.
+///
+/// cleanup_complete is false only when the new directory entry was already
+/// committed but reclaiming one or more old clusters failed. The new file is
+/// still valid; unreclaimed clusters are leaked rather than reused unsafely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileReplaceReport {
+    pub entry: DirectoryEntry,
+    pub reclaimed_clusters: usize,
+    pub cleanup_complete: bool,
+}
+
 enum ClusterLink { End, Next(u32) }
 
 pub struct Fat32<'a, D: BlockDevice> {
@@ -218,6 +231,166 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
         };
 
         self.read_directory_entries(start_cluster, output)
+    }
+
+    /// Replaces an existing FAT32 8.3 file with copy-on-write allocation.
+    ///
+    /// The old chain is validated and collected into old_cluster_scratch before
+    /// any writes. New data and a new FAT chain are written first. Updating the
+    /// existing directory entry is the commit point; only after that succeeds
+    /// are old FAT entries freed. A failure during old-chain cleanup is
+    /// reported in FileReplaceReport and may leak clusters, but the new file
+    /// remains valid and visible.
+    ///
+    /// Existing read-only files, directories, malformed chains and files whose
+    /// full old/new cluster lists do not fit their caller-provided scratch
+    /// buffers are rejected before metadata changes.
+    pub fn replace_file(
+        &mut self,
+        path: &str,
+        input: &[u8],
+        old_cluster_scratch: &mut [u32],
+        new_cluster_scratch: &mut [u32],
+    ) -> Result<FileReplaceReport, FsError> {
+        let file_size = u32::try_from(input.len()).map_err(|_| FsError::FileTooLarge)?;
+        let clean_path = path.trim_matches(|character| character == '/' || character == '\\');
+        if clean_path.is_empty() {
+            return Err(FsError::InvalidPath);
+        }
+
+        let separator = clean_path.rfind(|character| character == '/' || character == '\\');
+        let (parent_path, file_name) = match separator {
+            Some(index) => (&clean_path[..index], &clean_path[index + 1..]),
+            None => ("", clean_path),
+        };
+        if file_name.is_empty() {
+            return Err(FsError::InvalidPath);
+        }
+
+        let short_name = encode_short_name(file_name)?;
+        let parent_cluster = if parent_path.is_empty() {
+            self.root_cluster
+        } else {
+            let parent = self.lookup(parent_path)?;
+            if !parent.is_directory() {
+                return Err(FsError::NotDirectory);
+            }
+            self.validate_cluster(parent.first_cluster)?;
+            parent.first_cluster
+        };
+
+        let Some((directory_lba, directory_offset, existing)) =
+            self.find_directory_entry_location(parent_cluster, &short_name)?
+        else {
+            return Err(FsError::NotFound);
+        };
+
+        if existing.is_directory() {
+            return Err(FsError::IsDirectory);
+        }
+        if existing.is_read_only() {
+            return Err(FsError::ReadOnly);
+        }
+        if existing.first_cluster == 0 && existing.size != 0 {
+            return Err(FsError::InvalidCluster);
+        }
+
+        let old_cluster_count = if existing.first_cluster == 0 {
+            0
+        } else {
+            self.collect_cluster_chain(
+                existing.first_cluster,
+                old_cluster_scratch,
+            )?
+        };
+
+        let cluster_size = usize::from(self.sectors_per_cluster)
+            .checked_mul(SECTOR_SIZE)
+            .ok_or(FsError::InvalidClusterSize)?;
+        let old_clusters_required = if existing.size == 0 {
+            0
+        } else {
+            (existing.size as usize)
+                .checked_add(cluster_size - 1)
+                .ok_or(FsError::FileTooLarge)?
+                / cluster_size
+        };
+        if old_cluster_count < old_clusters_required {
+            return Err(FsError::PrematureEndOfChain);
+        }
+
+        let new_clusters_needed = if input.is_empty() {
+            0
+        } else {
+            input
+                .len()
+                .checked_add(cluster_size - 1)
+                .ok_or(FsError::FileTooLarge)?
+                / cluster_size
+        };
+        if new_clusters_needed > new_cluster_scratch.len() {
+            return Err(FsError::BufferTooSmall);
+        }
+
+        // Old clusters remain allocated until the replacement entry commits,
+        // so the new chain cannot overlap the currently visible file contents.
+        self.find_free_clusters(&mut new_cluster_scratch[..new_clusters_needed])?;
+
+        self.invalidate_fs_info_hints()?;
+
+        for (index, cluster) in new_cluster_scratch[..new_clusters_needed]
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            self.write_cluster_data(cluster, index, input)?;
+        }
+
+        for index in 0..new_clusters_needed {
+            let next = if index + 1 < new_clusters_needed {
+                new_cluster_scratch[index + 1]
+            } else {
+                0x0FFF_FFFF
+            };
+            self.write_fat_entry(new_cluster_scratch[index], next)?;
+        }
+
+        let first_cluster = if new_clusters_needed == 0 {
+            0
+        } else {
+            new_cluster_scratch[0]
+        };
+
+        // This directory-sector write is the visible replacement commit point.
+        self.update_directory_entry(
+            directory_lba,
+            directory_offset,
+            &short_name,
+            first_cluster,
+            file_size,
+        )?;
+
+        let mut reclaimed_clusters = 0usize;
+        let mut cleanup_complete = true;
+        for old_cluster in old_cluster_scratch[..old_cluster_count].iter().copied() {
+            if self.write_fat_entry(old_cluster, 0).is_ok() {
+                reclaimed_clusters += 1;
+            } else {
+                cleanup_complete = false;
+                break;
+            }
+        }
+
+        Ok(FileReplaceReport {
+            entry: DirectoryEntry {
+                attributes: existing.attributes,
+                first_cluster,
+                size: file_size,
+                short_name,
+            },
+            reclaimed_clusters,
+            cleanup_complete,
+        })
     }
 
     /// Creates a new FAT32 8.3 file in an existing directory.
@@ -439,6 +612,129 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
             }
         }
         Ok(copied)
+    }
+
+    fn find_directory_entry_location(
+        &mut self,
+        start_cluster: u32,
+        wanted: &[u8; 11],
+    ) -> Result<Option<(u64, usize, DirectoryEntry)>, FsError> {
+        self.validate_cluster(start_cluster)?;
+        let mut cluster = start_cluster;
+        let mut visited = 0u32;
+
+        loop {
+            let first_sector = self.cluster_first_sector(cluster)?;
+            for sector_offset in 0..self.sectors_per_cluster {
+                let lba = first_sector + u64::from(sector_offset);
+                let mut sector = [0_u8; SECTOR_SIZE];
+                self.read_volume_sector(lba, &mut sector)?;
+
+                for (index, raw) in sector.chunks_exact(32).enumerate() {
+                    if raw[0] == 0 {
+                        return Ok(None);
+                    }
+                    if raw[0] == 0xE5 {
+                        continue;
+                    }
+                    let attributes = raw[11];
+                    if attributes == 0x0F || attributes & 0x08 != 0 {
+                        continue;
+                    }
+                    if &raw[..11] != wanted {
+                        continue;
+                    }
+
+                    let high = read_u16(raw, 20)? as u32;
+                    let low = read_u16(raw, 26)? as u32;
+                    return Ok(Some((
+                        lba,
+                        index * 32,
+                        DirectoryEntry {
+                            attributes,
+                            first_cluster: ((high << 16) | low) & FAT32_MASK,
+                            size: read_u32(raw, 28)?,
+                            short_name: *wanted,
+                        },
+                    )));
+                }
+            }
+
+            visited = visited.saturating_add(1);
+            if visited >= self.cluster_count {
+                return match self.next_cluster(cluster)? {
+                    ClusterLink::End => Ok(None),
+                    ClusterLink::Next(_) => Err(FsError::ClusterChainTooLong),
+                };
+            }
+            match self.next_cluster(cluster)? {
+                ClusterLink::End => return Ok(None),
+                ClusterLink::Next(next) => cluster = next,
+            }
+        }
+    }
+
+    fn collect_cluster_chain(
+        &mut self,
+        first_cluster: u32,
+        output: &mut [u32],
+    ) -> Result<usize, FsError> {
+        if first_cluster == 0 {
+            return Ok(0);
+        }
+
+        let mut cluster = first_cluster;
+        let mut count = 0usize;
+        loop {
+            self.validate_cluster(cluster)?;
+            if output[..count].contains(&cluster) {
+                return Err(FsError::ClusterChainTooLong);
+            }
+            if count == output.len() {
+                return Err(FsError::BufferTooSmall);
+            }
+            output[count] = cluster;
+            count += 1;
+
+            match self.next_cluster(cluster)? {
+                ClusterLink::End => return Ok(count),
+                ClusterLink::Next(next) => cluster = next,
+            }
+        }
+    }
+
+    fn update_directory_entry(
+        &mut self,
+        lba: u64,
+        offset: usize,
+        expected_name: &[u8; 11],
+        first_cluster: u32,
+        file_size: u32,
+    ) -> Result<(), FsError> {
+        if offset % 32 != 0 || offset + 32 > SECTOR_SIZE {
+            return Err(FsError::InvalidVolume);
+        }
+
+        let mut sector = [0_u8; SECTOR_SIZE];
+        self.read_volume_sector(lba, &mut sector)?;
+        let entry = &mut sector[offset..offset + 32];
+        if entry[0] == 0 || entry[0] == 0xE5 || &entry[..11] != expected_name {
+            return Err(FsError::NotFound);
+        }
+        if entry[11] & 0x10 != 0 {
+            return Err(FsError::IsDirectory);
+        }
+        if entry[11] & 0x01 != 0 {
+            return Err(FsError::ReadOnly);
+        }
+
+        put_u16(entry, 20, (first_cluster >> 16) as u16);
+        put_u16(entry, 26, first_cluster as u16);
+        put_u32(entry, 28, file_size);
+        put_u16(entry, 22, 0);
+        put_u16(entry, 24, 0x0021);
+
+        self.write_volume_sector(lba, &sector)
     }
 
     fn find_in_directory(
@@ -1044,6 +1340,90 @@ mod tests {
         assert_eq!(read_u32(&primary, 20).unwrap() & 0x0FFF_FFFF, 0x0FFF_FFFF);
         assert_eq!(read_u32(&secondary, 16).unwrap() & 0x0FFF_FFFF, 5);
         assert_eq!(read_u32(&secondary, 20).unwrap() & 0x0FFF_FFFF, 0x0FFF_FFFF);
+    }
+
+    #[test]
+    fn replaces_a_file_with_copy_on_write_and_reclaims_the_old_chain() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"old");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let new_contents = [0x4A_u8; 600];
+        let mut old_scratch = [0_u32; 4];
+        let mut new_scratch = [0_u32; 4];
+
+        let report = fs
+            .replace_file(
+                "HELLO.TXT",
+                &new_contents,
+                &mut old_scratch,
+                &mut new_scratch,
+            )
+            .unwrap();
+
+        assert_eq!(report.entry.first_cluster, 4);
+        assert_eq!(report.entry.size, 600);
+        assert_eq!(report.reclaimed_clusters, 1);
+        assert!(report.cleanup_complete);
+        assert_eq!(old_scratch[0], 3);
+        assert_eq!(new_scratch[..2], [4, 5]);
+
+        let mut readback = [0_u8; 600];
+        assert_eq!(fs.read_file("HELLO.TXT", &mut readback), Ok(600));
+        assert_eq!(readback, new_contents);
+        assert_eq!(fs.read_fat_entry(3), Ok(0));
+        assert_eq!(fs.read_fat_entry(4), Ok(5));
+        assert_eq!(fs.read_fat_entry(5), Ok(0x0FFF_FFFF));
+    }
+
+    #[test]
+    fn replacing_with_an_empty_file_reclaims_the_previous_cluster_chain() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"previous data");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut old_scratch = [0_u32; 2];
+        let mut new_scratch = [];
+
+        let report = fs
+            .replace_file(
+                "HELLO.TXT",
+                b"",
+                &mut old_scratch,
+                &mut new_scratch,
+            )
+            .unwrap();
+
+        assert_eq!(report.entry.first_cluster, 0);
+        assert_eq!(report.entry.size, 0);
+        assert_eq!(report.reclaimed_clusters, 1);
+        assert!(report.cleanup_complete);
+        let mut readback = [0_u8; 16];
+        assert_eq!(fs.read_file("HELLO.TXT", &mut readback), Ok(0));
+        assert_eq!(fs.read_fat_entry(3), Ok(0));
+    }
+
+    #[test]
+    fn insufficient_old_chain_scratch_preserves_the_original_file() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"keep original bytes");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut old_scratch = [];
+        let mut new_scratch = [0_u32; 4];
+
+        assert_eq!(
+            fs.replace_file(
+                "HELLO.TXT",
+                b"replacement",
+                &mut old_scratch,
+                &mut new_scratch,
+            ),
+            Err(FsError::BufferTooSmall)
+        );
+
+        let mut readback = [0_u8; 64];
+        let length = fs.read_file("HELLO.TXT", &mut readback).unwrap();
+        assert_eq!(&readback[..length], b"keep original bytes");
+        assert_eq!(fs.read_fat_entry(3), Ok(0x0FFF_FFFF));
+        assert_eq!(fs.read_fat_entry(4), Ok(0));
     }
 
     #[test]
