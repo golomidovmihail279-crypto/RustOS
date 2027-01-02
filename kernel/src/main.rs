@@ -44,7 +44,7 @@ const ATA_WRITE_TEST_BEFORE: &[u8] = b"RUSTOS-ATA-WRITE-TEST-V1";
 #[cfg(feature = "ring3-smoke")]
 const ATA_WRITE_TEST_AFTER: &[u8] = b"RUSTOS-ATA-WRITE-OK-V1";
 #[cfg(feature = "ring3-smoke")]
-const FAT32_CREATE_TEST_CONTENT: &[u8] = b"RustOS FAT32 create-file test\\n";
+const FAT32_CREATE_TEST_CONTENT: &[u8] = b"RustOS FAT32 create-file test\n";
 
 static BOOTLOADER_CONFIG: BootloaderConfig = {
     let mut config = BootloaderConfig::new_default();
