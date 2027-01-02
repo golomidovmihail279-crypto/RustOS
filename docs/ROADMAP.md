@@ -84,7 +84,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] 512-byte block-device interface connected to the FAT32 reader
 - [x] Read-only no_std FAT32 parser core with 8.3 lookup, bounded file reads, and bounded root/nested directory listing
 - [x] Read-only ATA PIO driver for primary IDE master/slave devices with bounded polling and LBA28 validation
-- [x] QEMU end-to-end test that reads an exact file and enumerates its root-directory entry from a second IDE-attached FAT32 disk
+- [x] QEMU end-to-end test that discovers an MBR primary FAT32 partition at LBA 2048, reads an exact file, and enumerates its root-directory entry
 - [x] Primary MBR FAT32 partition probing and FAT32 superfloppy detection
 - [ ] Secondary IDE channels, AHCI, NVMe, SATA-native mode, GPT and extended partition support
 - [ ] FAT long-file-name support and broader filesystem validation
