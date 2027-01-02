@@ -614,6 +614,129 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
         Ok(copied)
     }
 
+    fn find_directory_entry_location(
+        &mut self,
+        start_cluster: u32,
+        wanted: &[u8; 11],
+    ) -> Result<Option<(u64, usize, DirectoryEntry)>, FsError> {
+        self.validate_cluster(start_cluster)?;
+        let mut cluster = start_cluster;
+        let mut visited = 0u32;
+
+        loop {
+            let first_sector = self.cluster_first_sector(cluster)?;
+            for sector_offset in 0..self.sectors_per_cluster {
+                let lba = first_sector + u64::from(sector_offset);
+                let mut sector = [0_u8; SECTOR_SIZE];
+                self.read_volume_sector(lba, &mut sector)?;
+
+                for (index, raw) in sector.chunks_exact(32).enumerate() {
+                    if raw[0] == 0 {
+                        return Ok(None);
+                    }
+                    if raw[0] == 0xE5 {
+                        continue;
+                    }
+                    let attributes = raw[11];
+                    if attributes == 0x0F || attributes & 0x08 != 0 {
+                        continue;
+                    }
+                    if &raw[..11] != wanted {
+                        continue;
+                    }
+
+                    let high = read_u16(raw, 20)? as u32;
+                    let low = read_u16(raw, 26)? as u32;
+                    return Ok(Some((
+                        lba,
+                        index * 32,
+                        DirectoryEntry {
+                            attributes,
+                            first_cluster: ((high << 16) | low) & FAT32_MASK,
+                            size: read_u32(raw, 28)?,
+                            short_name: *wanted,
+                        },
+                    )));
+                }
+            }
+
+            visited = visited.saturating_add(1);
+            if visited >= self.cluster_count {
+                return match self.next_cluster(cluster)? {
+                    ClusterLink::End => Ok(None),
+                    ClusterLink::Next(_) => Err(FsError::ClusterChainTooLong),
+                };
+            }
+            match self.next_cluster(cluster)? {
+                ClusterLink::End => return Ok(None),
+                ClusterLink::Next(next) => cluster = next,
+            }
+        }
+    }
+
+    fn collect_cluster_chain(
+        &mut self,
+        first_cluster: u32,
+        output: &mut [u32],
+    ) -> Result<usize, FsError> {
+        if first_cluster == 0 {
+            return Ok(0);
+        }
+
+        let mut cluster = first_cluster;
+        let mut count = 0usize;
+        loop {
+            self.validate_cluster(cluster)?;
+            if output[..count].contains(&cluster) {
+                return Err(FsError::ClusterChainTooLong);
+            }
+            if count == output.len() {
+                return Err(FsError::BufferTooSmall);
+            }
+            output[count] = cluster;
+            count += 1;
+
+            match self.next_cluster(cluster)? {
+                ClusterLink::End => return Ok(count),
+                ClusterLink::Next(next) => cluster = next,
+            }
+        }
+    }
+
+    fn update_directory_entry(
+        &mut self,
+        lba: u64,
+        offset: usize,
+        expected_name: &[u8; 11],
+        first_cluster: u32,
+        file_size: u32,
+    ) -> Result<(), FsError> {
+        if offset % 32 != 0 || offset + 32 > SECTOR_SIZE {
+            return Err(FsError::InvalidVolume);
+        }
+
+        let mut sector = [0_u8; SECTOR_SIZE];
+        self.read_volume_sector(lba, &mut sector)?;
+        let entry = &mut sector[offset..offset + 32];
+        if entry[0] == 0 || entry[0] == 0xE5 || &entry[..11] != expected_name {
+            return Err(FsError::NotFound);
+        }
+        if entry[11] & 0x10 != 0 {
+            return Err(FsError::IsDirectory);
+        }
+        if entry[11] & 0x01 != 0 {
+            return Err(FsError::ReadOnly);
+        }
+
+        put_u16(entry, 20, (first_cluster >> 16) as u16);
+        put_u16(entry, 26, first_cluster as u16);
+        put_u32(entry, 28, file_size);
+        put_u16(entry, 22, 0);
+        put_u16(entry, 24, 0x0021);
+
+        self.write_volume_sector(lba, &sector)
+    }
+
     fn find_in_directory(
         &mut self,
         start_cluster: u32,
