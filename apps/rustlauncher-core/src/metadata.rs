@@ -697,7 +697,7 @@ pub fn parse_asset_index(input: &str) -> Result<AssetIndexMetadata, AssetIndexEr
 }
 
 #[cfg(test)]
-mod tests {    #[test]
+mod version_manifest_tests {    #[test]
     fn parses_root_version_manifest_and_resolves_latest_entries() {
         let json = alloc::format!(r#"{{
             "latest":{{"release":"1.20.1","snapshot":"24w14a"}},
