@@ -1,4 +1,4 @@
-use rustos_fat32_core::{BlockDevice, BlockIoError, Fat32, FsError, SECTOR_SIZE};
+use rustos_fat32_core::{BlockDevice, BlockIoError, DirectoryEntry, Fat32, FsError, SECTOR_SIZE};
 use x86_64::instructions::port::Port;
 
 const PRIMARY_COMMAND_BASE: u16 = 0x1F0;
@@ -115,7 +115,7 @@ impl AtaPioDisk {
             return Err(AtaError::UnsupportedCapacity);
         }
 
-        let _ = wait_not_busy();
+        wait_not_busy()?;
         Ok(Self { drive, sectors })
     }
 
@@ -191,16 +191,18 @@ impl BlockDevice for AtaPioDisk {
     }
 }
 
-/// Read RUSTOS.TXT from a FAT32 superfloppy or the first matching MBR partition.
-/// This remains read-only; unsupported filesystems are simply skipped.
-pub fn read_rustos_txt<D: BlockDevice>(
-    device: &mut D,
-    output: &mut [u8],
-) -> Result<usize, FsError> {
+/// Finds a supported FAT32 superfloppy or primary MBR partition.
+///
+/// This helper deliberately ignores GPT, extended partitions and unsupported
+/// partition types. Every candidate is validated by the bounded FAT32 parser.
+fn find_fat32_volume<D: BlockDevice>(device: &mut D) -> Result<(u64, u64), FsError> {
     let total_sectors = device.sector_count();
+    if total_sectors == 0 {
+        return Err(FsError::InvalidPartition);
+    }
 
-    if let Ok(length) = read_fat32_file(device, 0, total_sectors, output) {
-        return Ok(length);
+    if Fat32::mount(&mut *device, 0, total_sectors).is_ok() {
+        return Ok((0, total_sectors));
     }
 
     let mut mbr = [0_u8; SECTOR_SIZE];
@@ -232,8 +234,8 @@ pub fn read_rustos_txt<D: BlockDevice>(
             continue;
         }
 
-        match read_fat32_file(device, first_lba, sectors, output) {
-            Ok(length) => return Ok(length),
+        match Fat32::mount(&mut *device, first_lba, sectors) {
+            Ok(_) => return Ok((first_lba, sectors)),
             Err(error) => last_error = error,
         }
     }
@@ -241,14 +243,39 @@ pub fn read_rustos_txt<D: BlockDevice>(
     Err(last_error)
 }
 
-fn read_fat32_file<D: BlockDevice>(
+/// Reads a file from the first supported FAT32 volume on this disk.
+///
+/// FAT paths use 8.3 short names. The caller supplies the complete fixed-size
+/// output buffer; larger files are rejected instead of partially copied.
+pub fn read_fat32_file<D: BlockDevice>(
     device: &mut D,
-    partition_start: u64,
-    partition_sectors: u64,
+    path: &str,
     output: &mut [u8],
 ) -> Result<usize, FsError> {
+    let (partition_start, partition_sectors) = find_fat32_volume(device)?;
     let mut filesystem = Fat32::mount(device, partition_start, partition_sectors)?;
-    filesystem.read_file("RUSTOS.TXT", output)
+    filesystem.read_file(path, output)
+}
+
+/// Lists a directory from the first supported FAT32 volume on this disk.
+///
+/// The caller controls the maximum entry count through the output slice.
+pub fn list_fat32_directory<D: BlockDevice>(
+    device: &mut D,
+    path: &str,
+    output: &mut [DirectoryEntry],
+) -> Result<usize, FsError> {
+    let (partition_start, partition_sectors) = find_fat32_volume(device)?;
+    let mut filesystem = Fat32::mount(device, partition_start, partition_sectors)?;
+    filesystem.list_directory(path, output)
+}
+
+/// Compatibility helper retained for the QEMU storage smoke test.
+pub fn read_rustos_txt<D: BlockDevice>(
+    device: &mut D,
+    output: &mut [u8],
+) -> Result<usize, FsError> {
+    read_fat32_file(device, "RUSTOS.TXT", output)
 }
 
 fn read_status() -> u8 {
