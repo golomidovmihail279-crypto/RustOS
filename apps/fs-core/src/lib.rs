@@ -1343,6 +1343,90 @@ mod tests {
     }
 
     #[test]
+    fn replaces_a_file_with_copy_on_write_and_reclaims_the_old_chain() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"old");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let new_contents = [0x4A_u8; 600];
+        let mut old_scratch = [0_u32; 4];
+        let mut new_scratch = [0_u32; 4];
+
+        let report = fs
+            .replace_file(
+                "HELLO.TXT",
+                &new_contents,
+                &mut old_scratch,
+                &mut new_scratch,
+            )
+            .unwrap();
+
+        assert_eq!(report.entry.first_cluster, 4);
+        assert_eq!(report.entry.size, 600);
+        assert_eq!(report.reclaimed_clusters, 1);
+        assert!(report.cleanup_complete);
+        assert_eq!(old_scratch[0], 3);
+        assert_eq!(new_scratch[..2], [4, 5]);
+
+        let mut readback = [0_u8; 600];
+        assert_eq!(fs.read_file("HELLO.TXT", &mut readback), Ok(600));
+        assert_eq!(readback, new_contents);
+        assert_eq!(fs.read_fat_entry(3), Ok(0));
+        assert_eq!(fs.read_fat_entry(4), Ok(5));
+        assert_eq!(fs.read_fat_entry(5), Ok(0x0FFF_FFFF));
+    }
+
+    #[test]
+    fn replacing_with_an_empty_file_reclaims_the_previous_cluster_chain() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"previous data");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut old_scratch = [0_u32; 2];
+        let mut new_scratch = [];
+
+        let report = fs
+            .replace_file(
+                "HELLO.TXT",
+                b"",
+                &mut old_scratch,
+                &mut new_scratch,
+            )
+            .unwrap();
+
+        assert_eq!(report.entry.first_cluster, 0);
+        assert_eq!(report.entry.size, 0);
+        assert_eq!(report.reclaimed_clusters, 1);
+        assert!(report.cleanup_complete);
+        let mut readback = [0_u8; 16];
+        assert_eq!(fs.read_file("HELLO.TXT", &mut readback), Ok(0));
+        assert_eq!(fs.read_fat_entry(3), Ok(0));
+    }
+
+    #[test]
+    fn insufficient_old_chain_scratch_preserves_the_original_file() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"keep original bytes");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut old_scratch = [];
+        let mut new_scratch = [0_u32; 4];
+
+        assert_eq!(
+            fs.replace_file(
+                "HELLO.TXT",
+                b"replacement",
+                &mut old_scratch,
+                &mut new_scratch,
+            ),
+            Err(FsError::BufferTooSmall)
+        );
+
+        let mut readback = [0_u8; 64];
+        let length = fs.read_file("HELLO.TXT", &mut readback).unwrap();
+        assert_eq!(&readback[..length], b"keep original bytes");
+        assert_eq!(fs.read_fat_entry(3), Ok(0x0FFF_FFFF));
+        assert_eq!(fs.read_fat_entry(4), Ok(0));
+    }
+
+    #[test]
     fn refuses_to_replace_an_existing_file() {
         let mut disk = FakeDisk::new();
         disk.add_file(2, 0, &HELLO, 3, b"keep existing contents");
