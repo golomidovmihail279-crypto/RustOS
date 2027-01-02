@@ -90,26 +90,35 @@ pub enum ContextError {
 
 /// Saves the current callee-saved registers/RSP and restores another context.
 ///
+/// Raw pointers are intentional here: ordinary Rust references must not stay
+/// live on a suspended stack while another context mutates the saved RSP.
+///
 /// # Safety
-/// Both contexts must refer to distinct, live, writable kernel stacks. The
-/// incoming stack must have been initialized by Context::on_stack or saved
-/// previously by this function. Do not hold spinlocks or Rust references to
-/// stack-local data owned by the suspended context across a switch. RustOS is
-/// single-CPU; this primitive is not an interrupt-driven scheduler or SMP lock.
-pub unsafe fn switch(from: &mut Context, to: &Context) -> Result<(), ContextError> {
-    if !to.is_initialized() {
-        return Err(ContextError::ContextNotInitialized);
-    }
-    if ptr::eq(from, to) {
+/// Both pointers must identify distinct, live Context objects whose stacks
+/// remain mapped and writable. The incoming stack must have been initialized
+/// by Context::on_stack or saved previously by this function. Do not hold
+/// spinlocks or Rust references to stack-local data owned by the suspended
+/// context across a switch. RustOS is single-CPU; this is not an interrupt-driven
+/// scheduler or an SMP synchronization primitive.
+unsafe fn switch_raw(
+    from: *mut Context,
+    to: *const Context,
+) -> Result<(), ContextError> {
+    if from.is_null() || to.is_null() || ptr::eq(from.cast_const(), to) {
         return Err(ContextError::ContextNotInitialized);
     }
 
-    // SAFETY: upheld by the caller contract; the assembly stores RSP in from,
-    // restores to.stack_pointer, and returns into that suspended call frame.
+    let incoming = unsafe { ptr::addr_of!((*to).stack_pointer).read() };
+    if incoming == 0 {
+        return Err(ContextError::ContextNotInitialized);
+    }
+
+    // SAFETY: upheld by the caller contract; assembly saves the outgoing RSP
+    // through from and restores the incoming RSP read from to.
     unsafe {
         rustos_context_switch(
-            ptr::addr_of_mut!(from.stack_pointer),
-            to.stack_pointer,
+            ptr::addr_of_mut!((*from).stack_pointer),
+            incoming,
         );
     }
     Ok(())
@@ -168,13 +177,15 @@ pub fn run_smoke(stack: &KernelStack, physical_memory_offset: u64) -> Result<u64
         )?
     };
 
-    MAIN_CONTEXT.store(ptr::addr_of_mut!(main), Ordering::Release);
-    WORKER_CONTEXT.store(ptr::addr_of_mut!(worker), Ordering::Release);
+    let main_pointer = ptr::addr_of_mut!(main);
+    let worker_pointer = ptr::addr_of!(worker);
+    MAIN_CONTEXT.store(main_pointer, Ordering::Release);
+    WORKER_CONTEXT.store(worker_pointer.cast_mut(), Ordering::Release);
     WORKER_STAGE.store(0, Ordering::Release);
 
-    // SAFETY: these are distinct contexts; main is the currently active stack
-    // and worker is the initialized stack that has not executed yet.
-    unsafe { switch(&mut main, &worker)? };
+    // SAFETY: raw pointers refer to distinct live contexts; no Rust references
+    // remain live while the assembly saves and changes the active stack.
+    unsafe { switch_raw(main_pointer, worker_pointer)? };
     let first = WORKER_STAGE.load(Ordering::Acquire);
     if first != 1 {
         clear_context_pointers();
@@ -182,14 +193,14 @@ pub fn run_smoke(stack: &KernelStack, physical_memory_offset: u64) -> Result<u64
     }
 
     // Resume the same worker context at the instruction after its first yield.
-    unsafe { switch(&mut main, &worker)? };
+    unsafe { switch_raw(main_pointer, worker_pointer)? };
     let second = WORKER_STAGE.load(Ordering::Acquire);
     if second != 2 {
         clear_context_pointers();
         return Err(ContextError::ContextSwitchProbeFailed(second));
     }
 
-    unsafe { switch(&mut main, &worker)? };
+    unsafe { switch_raw(main_pointer, worker_pointer)? };
     let third = WORKER_STAGE.load(Ordering::Acquire);
     clear_context_pointers();
 
@@ -220,35 +231,22 @@ extern "C" fn smoke_worker() -> ! {
 
     WORKER_STAGE.store(1, Ordering::Release);
     // SAFETY: pointers are published by run_smoke and remain live while the
-    // main context is suspended. Raw pointers avoid overlapping Rust borrows.
-    unsafe {
-        switch_raw(worker, main);
+    // main context is suspended. No Rust references to either context are made.
+    if unsafe { switch_raw(worker, main) }.is_err() {
+        context_return_trap();
     }
 
     WORKER_STAGE.store(2, Ordering::Release);
-    unsafe {
-        switch_raw(worker, main);
+    if unsafe { switch_raw(worker, main) }.is_err() {
+        context_return_trap();
     }
 
     WORKER_STAGE.store(3, Ordering::Release);
-    unsafe {
-        switch_raw(worker, main);
+    if unsafe { switch_raw(worker, main) }.is_err() {
+        context_return_trap();
     }
 
     context_return_trap()
-}
-
-unsafe fn switch_raw(from: *mut Context, to: *const Context) {
-    if from.is_null() || to.is_null() {
-        context_return_trap();
-    }
-    let incoming = unsafe { ptr::addr_of!((*to).stack_pointer).read() };
-    if incoming == 0 {
-        context_return_trap();
-    }
-    unsafe {
-        rustos_context_switch(ptr::addr_of_mut!((*from).stack_pointer), incoming);
-    }
 }
 
 extern "C" fn context_return_trap() -> ! {
