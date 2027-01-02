@@ -552,7 +552,9 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
                     continue;
                 }
                 if cluster > u64::from(self.cluster_count) + 1 {
-                    return Err(FsError::InvalidFat);
+                    // FAT sectors commonly contain padding entries beyond the
+                    // volume's final data cluster. They are not corrupt entries.
+                    break;
                 }
 
                 let offset = entry_index * 4;
