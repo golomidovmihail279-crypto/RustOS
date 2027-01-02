@@ -10,12 +10,22 @@ const FAT32_RESERVED_MIN: u32 = 0x0FFF_FFF0;
 const FAT32_MIN_CLUSTER_COUNT: u64 = 65_525;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlockIoError { Io }
+pub enum BlockIoError { Io, ReadOnly }
 
 pub trait BlockDevice {
     fn sector_count(&self) -> u64;
     fn read_sector(&mut self, lba: u64, output: &mut [u8; SECTOR_SIZE])
         -> Result<(), BlockIoError>;
+
+    /// Writes one logical sector. Devices default to read-only unless their
+    /// driver explicitly implements this operation.
+    fn write_sector(
+        &mut self,
+        _lba: u64,
+        _input: &[u8; SECTOR_SIZE],
+    ) -> Result<(), BlockIoError> {
+        Err(BlockIoError::ReadOnly)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,6 +534,12 @@ mod tests {
             }
             Ok(())
         }
+        fn write_sector(&mut self, lba: u64, input: &[u8; SECTOR_SIZE])
+            -> Result<(), BlockIoError> {
+            if lba >= self.count { return Err(BlockIoError::Io); }
+            self.write(lba, *input);
+            Ok(())
+        }
     }
 
     fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
@@ -537,6 +553,28 @@ mod tests {
     const BIG: [u8; 11] = *b"BIG     BIN";
     const DOCS: [u8; 11] = *b"DOCS       ";
     const NOTE: [u8; 11] = *b"NOTE    TXT";
+
+    #[test]
+    fn block_device_sector_write_is_visible_to_a_subsequent_read() {
+        let mut disk = FakeDisk::new();
+        let mut source = [0_u8; SECTOR_SIZE];
+        source[..8].copy_from_slice(b"RUSTOSIO");
+        BlockDevice::write_sector(&mut disk, 69_999, &source).unwrap();
+
+        let mut output = [0_u8; SECTOR_SIZE];
+        BlockDevice::read_sector(&mut disk, 69_999, &mut output).unwrap();
+        assert_eq!(output, source);
+    }
+
+    #[test]
+    fn block_device_rejects_writes_outside_the_device() {
+        let mut disk = FakeDisk::new();
+        let source = [0xA5_u8; SECTOR_SIZE];
+        assert_eq!(
+            BlockDevice::write_sector(&mut disk, 70_000, &source),
+            Err(BlockIoError::Io)
+        );
+    }
 
     #[test]
     fn mounts_a_valid_fat32_volume() {
