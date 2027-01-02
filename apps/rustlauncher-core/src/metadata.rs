@@ -594,6 +594,104 @@ pub fn parse_version_manifest(input: &str) -> Result<VersionManifest, VersionMan
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetIndexObject {
+    pub logical_name: String,
+    pub artifact: DownloadArtifact,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetIndexMetadata {
+    pub objects: Vec<AssetIndexObject>,
+    pub total_size: u64,
+    pub virtual_assets: bool,
+    pub map_to_resources: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetIndexError {
+    InvalidJson(JsonError),
+    InvalidRoot,
+    MissingObjects,
+    InvalidObject,
+    InvalidAssetName,
+    InvalidHash,
+    InvalidSize,
+    TooManyObjects,
+    TotalSizeOverflow,
+    Download(DownloadError),
+}
+
+impl AssetIndexMetadata {
+    /// Returns unique downloads; multiple logical names may point at one hash.
+    pub fn download_plan(&self, trusted_hosts: &[&str]) -> Result<Vec<DownloadArtifact>, AssetIndexError> {
+        let mut seen = BTreeSet::new();
+        let mut downloads = Vec::new();
+
+        for object in &self.objects {
+            if seen.insert(object.artifact.relative_path.clone()) {
+                downloads.push(object.artifact.clone());
+            }
+        }
+
+        validate_download_plan(&downloads, trusted_hosts)
+            .map_err(AssetIndexError::Download)?;
+        Ok(downloads)
+    }
+}
+
+/// Parses Mojang's asset index and computes content-addressed asset URLs.
+/// Asset file contents are later checked against both declared size and SHA-1.
+pub fn parse_asset_index(input: &str) -> Result<AssetIndexMetadata, AssetIndexError> {
+    let root = parse_json(input).map_err(AssetIndexError::InvalidJson)?;
+    if !matches!(root, JsonValue::Object(_)) { return Err(AssetIndexError::InvalidRoot); }
+
+    let objects = root.get("objects")
+        .and_then(JsonValue::as_array)
+        .ok_or(AssetIndexError::MissingObjects)?;
+    if objects.len() > 1_000_000 { return Err(AssetIndexError::TooManyObjects); }
+
+    let mut parsed = Vec::with_capacity(objects.len());
+    let mut total_size = 0_u64;
+
+    for (name, value) in objects {
+        if name.is_empty() || contains_control(name) {
+            return Err(AssetIndexError::InvalidAssetName);
+        }
+        let hash_text = required_string(value, "hash")
+            .map_err(|_| AssetIndexError::InvalidObject)?;
+        let hash = parse_sha1(hash_text).map_err(|_| AssetIndexError::InvalidHash)?;
+        let size = value.get("size").and_then(JsonValue::as_u64)
+            .ok_or(AssetIndexError::InvalidSize)?;
+        total_size = total_size.checked_add(size).ok_or(AssetIndexError::TotalSizeOverflow)?;
+
+        let hash_hex = hash_text.to_ascii_lowercase();
+        let prefix = &hash_hex[..2];
+        let relative_path = format!("assets/objects/{prefix}/{hash_hex}");
+        let url = format!("https://resources.download.minecraft.net/{prefix}/{hash_hex}");
+        parsed.push(AssetIndexObject {
+            logical_name: name.clone(),
+            artifact: DownloadArtifact {
+                relative_path,
+                url,
+                expected_size: Some(size),
+                expected_sha1: hash,
+            },
+        });
+    }
+
+    let virtual_assets = root.get("virtual").is_some_and(|value| matches!(value, JsonValue::Bool(true)));
+    let map_to_resources = root.get("map_to_resources")
+        .is_some_and(|value| matches!(value, JsonValue::Bool(true)));
+
+    Ok(AssetIndexMetadata {
+        objects: parsed,
+        total_size,
+        virtual_assets,
+        map_to_resources,
+    })
+}
+
 #[cfg(test)]
 mod tests {    #[test]
     fn parses_root_version_manifest_and_resolves_latest_entries() {
