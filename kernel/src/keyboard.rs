@@ -9,6 +9,7 @@ static SCANCODES: [AtomicU8; QUEUE_CAPACITY] =
 static QUEUE_HEAD: AtomicUsize = AtomicUsize::new(0);
 static QUEUE_TAIL: AtomicUsize = AtomicUsize::new(0);
 static QUEUE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
+static PROCESSED_KEY_EVENTS: AtomicU64 = AtomicU64::new(0);
 
 /// Enables the first PS/2 port's interrupt in the i8042 controller.
 ///
@@ -50,6 +51,11 @@ pub(super) fn on_interrupt() {
     }
 
     push_scancode(read_port(0x60));
+}
+
+/// Number of decoded key-down events consumed by the kernel main loop.
+pub fn processed_key_events() -> u64 {
+    PROCESSED_KEY_EVENTS.load(Ordering::Relaxed)
 }
 
 /// A diagnostic counter for scancodes dropped because the queue was full.
@@ -152,6 +158,8 @@ pub fn write_key_event(
     if !event.pressed {
         return Ok(());
     }
+
+    PROCESSED_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
 
     match event.key {
         Key::Character(character) => {
