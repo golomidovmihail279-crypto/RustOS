@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+pub mod metadata;
+
 use alloc::{format, string::{String, ToString}, vec::Vec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
