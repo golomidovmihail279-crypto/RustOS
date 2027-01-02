@@ -1041,11 +1041,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                                 }
                             }
                             ShellCommand::ReadFile => {
-                                let Some(path) = shell_line.argument() else {
+                                let path = shell_line.argument().unwrap_or("");
+                                if path.is_empty() {
                                     let _ = writeln!(output, "Usage: CAT FILE.TXT");
-                                    continue;
-                                };
-
+                                } else {
                                 let mut file = [0_u8; 1024];
                                 let mut read_result = None;
                                 let mut saw_disk = false;
@@ -1104,6 +1103,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                                             );
                                         }
                                     }
+                                }
                                 }
                             }
                             ShellCommand::Unknown => {
