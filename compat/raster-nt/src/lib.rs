@@ -701,7 +701,9 @@ pub struct X64UserContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserContextError {
     InvalidSelectors,
+    InvalidEntryPoint,
     InvalidReturnAddress,
+    InvalidStackMapping,
     InvalidStackAlignment,
     StackTooSmall,
     AddressOverflow,
@@ -728,11 +730,43 @@ impl ThreadBootstrap {
         {
             return Err(UserContextError::InvalidSelectors);
         }
+        if self.start_address < USER_ADDRESS_MIN
+            || self.start_address >= USER_ADDRESS_MAX
+            || !address_space.permits(self.start_address, MemoryAccess::Execute)
+        {
+            return Err(UserContextError::InvalidEntryPoint);
+        }
         if return_address < USER_ADDRESS_MIN
             || return_address >= USER_ADDRESS_MAX
             || !address_space.permits(return_address, MemoryAccess::Execute)
         {
             return Err(UserContextError::InvalidReturnAddress);
+        }
+        let stack_end = self.stack_base
+            .checked_add(self.stack_size)
+            .ok_or(UserContextError::AddressOverflow)?;
+        let stack = address_space.region_at(self.stack_base)
+            .ok_or(UserContextError::InvalidStackMapping)?;
+        if stack.kind != MemoryRegionKind::Stack
+            || stack.base != self.stack_base
+            || stack.size != self.stack_size
+            || stack_end != self.stack_top
+            || !stack.protection.contains(MemoryProtection::READ_WRITE)
+            || stack.protection.contains(MemoryProtection::EXECUTE)
+        {
+            return Err(UserContextError::InvalidStackMapping);
+        }
+        let guard_base = self.stack_base
+            .checked_sub(PAGE_SIZE)
+            .ok_or(UserContextError::InvalidStackMapping)?;
+        let guard = address_space.region_at(guard_base)
+            .ok_or(UserContextError::InvalidStackMapping)?;
+        if guard.kind != MemoryRegionKind::Guard
+            || guard.base != guard_base
+            || guard.end() != Some(self.stack_base)
+            || guard.protection != MemoryProtection::NO_ACCESS
+        {
+            return Err(UserContextError::InvalidStackMapping);
         }
         if self.stack_top & 0xF != 0 {
             return Err(UserContextError::InvalidStackAlignment);
