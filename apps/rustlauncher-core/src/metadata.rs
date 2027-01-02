@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn parses_a_modern_version_manifest_and_download_targets() {
-        let json = format!(r#"{{
+        let json = alloc::format!(r#"{{
             "id":"26.1",
             "mainClass":"net.minecraft.client.main.Main",
             "javaVersion":{{"majorVersion":25}},
