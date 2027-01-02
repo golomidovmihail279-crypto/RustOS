@@ -14,6 +14,8 @@ pub enum Command {
     Version,
     ListFiles,
     ReadFile,
+    Disks,
+    CreateFile,
     Unknown,
 }
 
@@ -136,6 +138,10 @@ impl<const CAPACITY: usize> LineBuffer<CAPACITY> {
             || equals_ascii_case_insensitive(token, b"type")
         {
             Command::ReadFile
+        } else if equals_ascii_case_insensitive(token, b"disks") {
+            Command::Disks
+        } else if equals_ascii_case_insensitive(token, b"create") {
+            Command::CreateFile
         } else {
             Command::Unknown
         }
@@ -268,6 +274,8 @@ mod tests {
             ("type", Command::ReadFile),
             ("LS /", Command::ListFiles),
             ("CAT note.txt", Command::ReadFile),
+            ("disks", Command::Disks),
+            ("create 0 NOTE.TXT text", Command::CreateFile),
         ] {
             line.clear();
             enter(&mut line, text);

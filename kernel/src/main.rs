@@ -100,6 +100,21 @@ fn write_directory_entry(
     output.write_str("\r\n")
 }
 
+fn take_ascii_token(input: &str) -> Option<(&str, &str)> {
+    let input = input.trim_start_matches(|character: char| character.is_ascii_whitespace());
+    if input.is_empty() {
+        return None;
+    }
+
+    let end = input
+        .find(|character: char| character.is_ascii_whitespace())
+        .unwrap_or(input.len());
+    let token = &input[..end];
+    let remainder = input[end..]
+        .trim_start_matches(|character: char| character.is_ascii_whitespace());
+    Some((token, remainder))
+}
+
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // Establish CPU memory protections before creating kernel mappings or heap objects.
     let security_features = security::initialize()
@@ -1126,7 +1141,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                             ShellCommand::Help => {
                                 let _ = writeln!(
                                     output,
-                                    "COMMANDS: HELP INFO CPU MEMORY DEVICES GPU LS [PATH] CAT FILE CLEAR VERSION"
+                                    "COMMANDS: HELP INFO CPU MEMORY DEVICES GPU DISKS LS [PATH] CAT FILE CREATE DISK FILE [TEXT] CLEAR VERSION"
                                 );
                             }
                             ShellCommand::Info => {
@@ -1208,6 +1223,111 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                                     env!("CARGO_PKG_VERSION")
                                 );
                                 let _ = writeln!(output, "Build channel: development");
+                            }
+                            ShellCommand::Disks => {
+                                let mut found = 0usize;
+                                for (index, disk) in ata_disks.iter().enumerate() {
+                                    if let Some(disk) = disk.as_ref() {
+                                        let position = if index == 0 {
+                                            "PRIMARY MASTER"
+                                        } else {
+                                            "PRIMARY SLAVE"
+                                        };
+                                        let access = if disk.write_supported() {
+                                            "WRITE+FLUSH"
+                                        } else {
+                                            "READ-ONLY"
+                                        };
+                                        let _ = writeln!(
+                                            output,
+                                            "DISK {}: {} sectors={} access={}",
+                                            index,
+                                            position,
+                                            disk.capacity_sectors(),
+                                            access
+                                        );
+                                        found += 1;
+                                    }
+                                }
+                                if found == 0 {
+                                    let _ = writeln!(output, "No supported primary IDE disks found.");
+                                }
+                            }
+                            ShellCommand::CreateFile => {
+                                let arguments = shell_line.argument().unwrap_or("");
+                                let (disk_text, rest) = match take_ascii_token(arguments) {
+                                    Some(parts) => parts,
+                                    None => {
+                                        let _ = writeln!(
+                                            output,
+                                            "Usage: CREATE DISK FILE.TXT [TEXT]"
+                                        );
+                                        let _ = write!(output, "> ");
+                                        shell_line.clear();
+                                        continue;
+                                    }
+                                };
+                                let (path, contents) = match take_ascii_token(rest) {
+                                    Some(parts) => parts,
+                                    None => {
+                                        let _ = writeln!(
+                                            output,
+                                            "Usage: CREATE DISK FILE.TXT [TEXT]"
+                                        );
+                                        let _ = write!(output, "> ");
+                                        shell_line.clear();
+                                        continue;
+                                    }
+                                };
+
+                                match disk_text.parse::<usize>() {
+                                    Ok(index) => match ata_disks.get_mut(index).and_then(Option::as_mut) {
+                                        Some(disk) if disk.write_supported() => {
+                                            let mut cluster_scratch = [0_u32; 8];
+                                            match ata::create_fat32_file(
+                                                disk,
+                                                path,
+                                                contents.as_bytes(),
+                                                &mut cluster_scratch,
+                                            ) {
+                                                Ok(entry) => {
+                                                    let _ = writeln!(
+                                                        output,
+                                                        "Created {} ({} bytes, first cluster {}).",
+                                                        path,
+                                                        entry.size,
+                                                        entry.first_cluster
+                                                    );
+                                                }
+                                                Err(error) => {
+                                                    let _ = writeln!(
+                                                        output,
+                                                        "Create failed: {:?}",
+                                                        error
+                                                    );
+                                                    if error == FsError::AlreadyExists {
+                                                        let _ = writeln!(
+                                                            output,
+                                                            "CREATE never replaces an existing file."
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Some(_) => {
+                                            let _ = writeln!(
+                                                output,
+                                                "Disk {index} is read-only or lacks FLUSH CACHE support."
+                                            );
+                                        }
+                                        None => {
+                                            let _ = writeln!(output, "Disk {index} was not detected.");
+                                        }
+                                    },
+                                    Err(_) => {
+                                        let _ = writeln!(output, "Disk number must be 0 or 1.");
+                                    }
+                                }
                             }
                             ShellCommand::ListFiles => {
                                 let path = shell_line.argument().unwrap_or("/");
