@@ -12,6 +12,8 @@ pub enum Command {
     Graphics,
     Clear,
     Version,
+    ListFiles,
+    ReadFile,
     Unknown,
 }
 
@@ -80,35 +82,60 @@ impl<const CAPACITY: usize> LineBuffer<CAPACITY> {
         core::str::from_utf8(&self.bytes[..self.length]).unwrap_or("")
     }
 
-    /// Classifies the current line without allocating or modifying it.
+    /// Returns the trimmed text after the command token, if present.
+    pub fn argument(&self) -> Option<&str> {
+        let input = trim_ascii_whitespace(&self.bytes[..self.length]);
+        let separator = input.iter().position(|byte| byte.is_ascii_whitespace())?;
+        let argument = trim_ascii_whitespace(&input[separator..]);
+        if argument.is_empty() {
+            return None;
+        }
+        core::str::from_utf8(argument).ok()
+    }
+
+    /// Classifies the first token without allocating or modifying the line.
     pub fn command(&self) -> Command {
         let input = trim_ascii_whitespace(&self.bytes[..self.length]);
         if input.is_empty() {
             return Command::Empty;
         }
 
-        if equals_ascii_case_insensitive(input, b"help") {
+        let command_end = input
+            .iter()
+            .position(|byte| byte.is_ascii_whitespace())
+            .unwrap_or(input.len());
+        let token = &input[..command_end];
+
+        if equals_ascii_case_insensitive(token, b"help") {
             Command::Help
-        } else if equals_ascii_case_insensitive(input, b"info") {
+        } else if equals_ascii_case_insensitive(token, b"info") {
             Command::Info
-        } else if equals_ascii_case_insensitive(input, b"cpu") {
+        } else if equals_ascii_case_insensitive(token, b"cpu") {
             Command::Cpu
-        } else if equals_ascii_case_insensitive(input, b"memory")
-            || equals_ascii_case_insensitive(input, b"mem")
+        } else if equals_ascii_case_insensitive(token, b"memory")
+            || equals_ascii_case_insensitive(token, b"mem")
         {
             Command::Memory
-        } else if equals_ascii_case_insensitive(input, b"devices")
-            || equals_ascii_case_insensitive(input, b"pci")
+        } else if equals_ascii_case_insensitive(token, b"devices")
+            || equals_ascii_case_insensitive(token, b"pci")
         {
             Command::Devices
-        } else if equals_ascii_case_insensitive(input, b"gpu")
-            || equals_ascii_case_insensitive(input, b"graphics")
+        } else if equals_ascii_case_insensitive(token, b"gpu")
+            || equals_ascii_case_insensitive(token, b"graphics")
         {
             Command::Graphics
-        } else if equals_ascii_case_insensitive(input, b"clear") {
+        } else if equals_ascii_case_insensitive(token, b"clear") {
             Command::Clear
-        } else if equals_ascii_case_insensitive(input, b"version") {
+        } else if equals_ascii_case_insensitive(token, b"version") {
             Command::Version
+        } else if equals_ascii_case_insensitive(token, b"ls")
+            || equals_ascii_case_insensitive(token, b"dir")
+        {
+            Command::ListFiles
+        } else if equals_ascii_case_insensitive(token, b"cat")
+            || equals_ascii_case_insensitive(token, b"type")
+        {
+            Command::ReadFile
         } else {
             Command::Unknown
         }
@@ -229,6 +256,35 @@ mod tests {
             enter(&mut line, text);
             assert_eq!(line.command(), expected, "input: {text}");
         }
+    }
+
+    #[test]
+    fn recognizes_file_commands_and_aliases() {
+        let mut line = LineBuffer::<32>::new();
+        for (text, expected) in [
+            ("ls", Command::ListFiles),
+            ("dir", Command::ListFiles),
+            ("cat", Command::ReadFile),
+            ("type", Command::ReadFile),
+            ("LS /", Command::ListFiles),
+            ("CAT note.txt", Command::ReadFile),
+        ] {
+            line.clear();
+            enter(&mut line, text);
+            assert_eq!(line.command(), expected, "input: {text}");
+        }
+    }
+
+    #[test]
+    fn extracts_trimmed_arguments_without_allocating() {
+        let mut line = LineBuffer::<32>::new();
+        enter(&mut line, "  CAT   docs/note.txt  ");
+        assert_eq!(line.command(), Command::ReadFile);
+        assert_eq!(line.argument(), Some("docs/note.txt"));
+
+        line.clear();
+        enter(&mut line, "ls");
+        assert_eq!(line.argument(), None);
     }
 
     #[test]

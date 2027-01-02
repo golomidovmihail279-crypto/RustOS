@@ -29,6 +29,7 @@ use core::alloc::Layout;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use rustos_memory_core::{FrameAllocator, MemoryRegion as RustOsMemoryRegion};
+use rustos_fat32_core::{DirectoryEntry, FsError};
 use rustos_input_core::Key;
 use rustos_shell_core::{Command as ShellCommand, LineBuffer};
 use rustos_vm_core::PagePermissions;
@@ -48,6 +49,46 @@ entry_point!(kernel_main, config = &BOOTLOADER_CONFIG);
 /// never prevent the operating system from reaching its boot loop.
 fn serial() -> Option<Uart16550Tty<PioBackend>> {
     unsafe { Uart16550Tty::new_port(0x3F8, Config::default()) }.ok()
+}
+
+fn write_short_name(
+    output: &mut impl core::fmt::Write,
+    name: &[u8; 11],
+) -> core::fmt::Result {
+    let base_end = name[..8]
+        .iter()
+        .rposition(|byte| *byte != b' ')
+        .map_or(0, |index| index + 1);
+    let extension_end = name[8..]
+        .iter()
+        .rposition(|byte| *byte != b' ')
+        .map_or(0, |index| index + 1);
+
+    for byte in &name[..base_end] {
+        output.write_char(if byte.is_ascii_graphic() { *byte as char } else { '?' })?;
+    }
+
+    if extension_end > 0 {
+        output.write_char('.')?;
+        for byte in &name[8..8 + extension_end] {
+            output.write_char(if byte.is_ascii_graphic() { *byte as char } else { '?' })?;
+        }
+    }
+
+    Ok(())
+}
+
+fn write_directory_entry(
+    output: &mut impl core::fmt::Write,
+    entry: &DirectoryEntry,
+) -> core::fmt::Result {
+    write_short_name(output, entry.short_name())?;
+    if entry.is_directory() {
+        output.write_str("  <DIR>")?;
+    } else {
+        write!(output, "  {} bytes", entry.size)?;
+    }
+    output.write_str("\r\n")
 }
 
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
@@ -614,14 +655,24 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let mut ata_device_count = 0usize;
     let mut fat32_probe_ok = false;
     let mut fat32_probe_bytes = 0usize;
+    let mut fat32_list_ok = false;
+    let mut fat32_list_count = 0usize;
     for disk in ata_disks.iter_mut().flatten() {
         ata_device_count += 1;
         let mut probe_buffer = [0_u8; 64];
-        if let Ok(length) = ata::read_rustos_txt(disk, &mut probe_buffer) {
+        if let Ok(length) = ata::read_fat32_file(disk, "RUSTOS.TXT", &mut probe_buffer) {
             if &probe_buffer[..length] == b"RustOS ATA PIO storage test\n" {
                 fat32_probe_ok = true;
                 fat32_probe_bytes = length;
             }
+        }
+
+        let mut entries = [DirectoryEntry::empty(); 8];
+        if let Ok(count) = ata::list_fat32_directory(disk, "/", &mut entries) {
+            fat32_list_count = count;
+            fat32_list_ok = entries[..count]
+                .iter()
+                .any(|entry| entry.short_name() == b"RUSTOS  TXT");
         }
     }
 
@@ -654,6 +705,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 output,
                 "RUSTOS_FAT32_READ_READY bytes={} content=true",
                 fat32_probe_bytes
+            );
+        }
+        if fat32_list_ok {
+            let _ = writeln!(
+                output,
+                "RUSTOS_FAT32_LIST_READY count={} target=true",
+                fat32_list_count
             );
         }
         let _ = writeln!(output, "RUSTOS_EXCEPTION_DIAGNOSTICS_READY");
@@ -856,7 +914,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                             ShellCommand::Help => {
                                 let _ = writeln!(
                                     output,
-                                    "COMMANDS: HELP INFO CPU MEMORY DEVICES GPU CLEAR VERSION"
+                                    "COMMANDS: HELP INFO CPU MEMORY DEVICES GPU LS [PATH] CAT FILE CLEAR VERSION"
                                 );
                             }
                             ShellCommand::Info => {
@@ -938,6 +996,115 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                                     env!("CARGO_PKG_VERSION")
                                 );
                                 let _ = writeln!(output, "Build channel: development");
+                            }
+                            ShellCommand::ListFiles => {
+                                let path = shell_line.argument().unwrap_or("/");
+                                let mut entries = [DirectoryEntry::empty(); 24];
+                                let mut found = None;
+                                let mut saw_disk = false;
+                                let mut last_error = FsError::NotFound;
+
+                                for disk in ata_disks.iter_mut().flatten() {
+                                    saw_disk = true;
+                                    match ata::list_fat32_directory(disk, path, &mut entries) {
+                                        Ok(count) => {
+                                            found = Some(count);
+                                            break;
+                                        }
+                                        Err(error) => last_error = error,
+                                    }
+                                }
+
+                                match found {
+                                    Some(count) => {
+                                        let _ = writeln!(output, "Directory: {path}");
+                                        for entry in &entries[..count] {
+                                            let _ = write!(output, "  ");
+                                            let _ = write_directory_entry(output, entry);
+                                        }
+                                        let _ = writeln!(
+                                            output,
+                                            "Entries shown: {count} (limit: {})",
+                                            entries.len()
+                                        );
+                                    }
+                                    None if !saw_disk => {
+                                        let _ = writeln!(output, "No supported IDE disk found.");
+                                    }
+                                    None => {
+                                        let _ = writeln!(
+                                            output,
+                                            "Directory unavailable: {:?}",
+                                            last_error
+                                        );
+                                    }
+                                }
+                            }
+                            ShellCommand::ReadFile => {
+                                let path = shell_line.argument().unwrap_or("");
+                                if path.is_empty() {
+                                    let _ = writeln!(output, "Usage: CAT FILE.TXT");
+                                } else {
+                                let mut file = [0_u8; 1024];
+                                let mut read_result = None;
+                                let mut saw_disk = false;
+                                let mut last_error = FsError::NotFound;
+
+                                for disk in ata_disks.iter_mut().flatten() {
+                                    saw_disk = true;
+                                    match ata::read_fat32_file(disk, path, &mut file) {
+                                        Ok(length) => {
+                                            read_result = Some(length);
+                                            break;
+                                        }
+                                        Err(error) => last_error = error,
+                                    }
+                                }
+
+                                match read_result {
+                                    Some(length) => {
+                                        for byte in &file[..length] {
+                                            match *byte {
+                                                b'\r' => {}
+                                                b'\n' => {
+                                                    let _ = output.write_str("\r\n");
+                                                }
+                                                b'\t' => {
+                                                    let _ = output.write_str("    ");
+                                                }
+                                                0x20..=0x7E => {
+                                                    let _ = output.write_char(*byte as char);
+                                                }
+                                                _ => {
+                                                    let _ = output.write_char('?');
+                                                }
+                                            }
+                                        }
+                                        let _ = writeln!(output);
+                                        let _ = writeln!(
+                                            output,
+                                            "Read {length} bytes (maximum: {}).",
+                                            file.len()
+                                        );
+                                    }
+                                    None if !saw_disk => {
+                                        let _ = writeln!(output, "No supported IDE disk found.");
+                                    }
+                                    None => {
+                                        let _ = writeln!(
+                                            output,
+                                            "File unavailable: {:?}",
+                                            last_error
+                                        );
+                                        if last_error == FsError::BufferTooSmall {
+                                            let _ = writeln!(
+                                                output,
+                                                "CAT is limited to 1024 bytes per file."
+                                            );
+                                        }
+                                    }
+                                }
+                                }
                             }
                             ShellCommand::Unknown => {
                                 let _ = writeln!(
