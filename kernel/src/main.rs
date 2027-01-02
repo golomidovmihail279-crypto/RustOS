@@ -6,6 +6,8 @@
 extern crate alloc;
 
 mod framebuffer;
+#[cfg(feature = "ring3-smoke")]
+mod context;
 mod cpu;
 mod gdt;
 mod interrupts;
@@ -280,6 +282,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         _ => None,
     }
     .unwrap_or_else(|| panic!("Could not allocate guarded kernel task stack"));
+
+    #[cfg(feature = "ring3-smoke")]
+    let context_switch_stack =
+        match (physical_memory_offset, physical_allocator.as_mut(), kernel_vm.as_mut()) {
+            (Some(offset), Some(allocator), Some(manager)) =>
+                manager.allocate_kernel_stack(offset, allocator, 2).ok(),
+            _ => None,
+        }
+        .unwrap_or_else(|| panic!("Could not allocate guarded context-switch stack"));
 
     let kernel_task_stack_guards_ready =
         kernel_task_stack.guards_unmapped(physical_offset);
@@ -920,6 +931,18 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
         #[cfg(feature = "ring3-smoke")]
         if timer_reported {
+            // Exercise a real cooperative kernel stack switch before the
+            // one-way ring-3 smoke probe. This is not pre-emptive scheduling.
+            let switches = context::run_smoke(&context_switch_stack, physical_offset)
+                .unwrap_or_else(|error| panic!("Kernel context-switch probe failed: {:?}", error));
+            if let Some(output) = uart.as_mut() {
+                let _ = writeln!(
+                    output,
+                    "RUSTOS_CONTEXT_SWITCH_READY steps={} canary=true guards=true",
+                    switches
+                );
+            }
+
             // The ring-3 probe intentionally does not return: its INT3 handler
             // emits the QEMU marker on the configured TSS.RSP0 stack and halts.
             let _activation = isolated_address_space.activate();
