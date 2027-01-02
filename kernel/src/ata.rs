@@ -99,7 +99,10 @@ impl AtaPioDisk {
                 let word = data.read();
                 match index {
                     49 => lba_supported = word & (1 << 9) != 0,
-                    83 => flush_cache_supported = word & (1 << 12) != 0,
+                    83 => {
+                        let valid = word & 0xC000 == 0x4000;
+                        flush_cache_supported = valid && word & (1 << 12) != 0;
+                    },
                     60 => capacity_low = word,
                     61 => capacity_high = word,
                     _ => {}
@@ -136,6 +139,10 @@ impl AtaPioDisk {
 
     pub const fn capacity_sectors(&self) -> u64 {
         self.sectors
+    }
+
+    pub const fn write_supported(&self) -> bool {
+        self.flush_cache_supported
     }
 
     /// Reads one 512-byte sector using ATA READ SECTORS (28-bit LBA).
@@ -261,6 +268,9 @@ impl BlockDevice for AtaPioDisk {
         lba: u64,
         input: &[u8; SECTOR_SIZE],
     ) -> Result<(), BlockIoError> {
+        if !self.flush_cache_supported {
+            return Err(BlockIoError::ReadOnly);
+        }
         AtaPioDisk::write_sector(self, lba, input).map_err(|_| BlockIoError::Io)
     }
 }
