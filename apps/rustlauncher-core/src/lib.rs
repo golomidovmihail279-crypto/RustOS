@@ -81,11 +81,11 @@ pub struct LaunchArtifacts {
     pub version_type: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct AccountSession {
     pub username: String,
     pub uuid: String,
-    access_token: String,
+    access_token: Vec<u8>,
     client_id: Option<String>,
     xuid: Option<String>,
 }
@@ -98,7 +98,7 @@ impl AccountSession {
         if contains_control(&username) || contains_control(&uuid) || contains_control(&access_token) {
             return Err(LaunchError::InvalidAccountSession);
         }
-        Ok(Self { username, uuid, access_token, client_id: None, xuid: None })
+        Ok(Self { username, uuid, access_token: access_token.into_bytes(), client_id: None, xuid: None })
     }
 
     /// Adds Microsoft identity fields when the authentication provider returns them.
@@ -114,6 +114,13 @@ impl AccountSession {
         self.client_id = Some(client_id);
         self.xuid = Some(xuid);
         Ok(self)
+    }
+}
+
+impl Drop for AccountSession {
+    fn drop(&mut self) {
+        // Clear the owned token bytes before releasing their allocation.
+        self.access_token.fill(0);
     }
 }
 
@@ -185,7 +192,7 @@ impl ArgumentContext<'_> {
             "assets_root" => Some(&self.artifacts.assets_directory),
             "assets_index_name" => Some(&self.artifacts.asset_index),
             "auth_uuid" => Some(&self.account.uuid),
-            "auth_access_token" => Some(&self.account.access_token),
+            "auth_access_token" => core::str::from_utf8(&self.account.access_token).ok(),
             "user_type" => Some("msa"),
             "version_type" => Some(&self.artifacts.version_type),
             "natives_directory" => Some(&self.artifacts.natives_directory),
