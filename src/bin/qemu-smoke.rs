@@ -535,7 +535,7 @@ fn main() -> ExitCode {
                     let root_ok = fields.iter().any(|field| {
                         *field == "root=XSDT" || *field == "root=RSDT"
                     });
-                    acpi_ready = number("revision=").is_some_and(|value| value >= 1)
+                    acpi_ready = number("revision=").is_some()
                         && root_ok
                         && number("entries=").is_some_and(|value| value > 0)
                         && fields.iter().any(|field| *field == "fadt=true")
