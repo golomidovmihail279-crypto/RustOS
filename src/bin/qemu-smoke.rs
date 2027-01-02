@@ -550,6 +550,7 @@ fn main() -> ExitCode {
                     preemption_ready = number("ticks=").is_some_and(|value| value >= 12)
                         && number("switches=").is_some_and(|value| value >= 8)
                         && number("completed=").is_some_and(|value| value == 2)
+                        && number("stack_checks=").is_some_and(|value| value >= 12)
                         && progress_ok
                         && runs_ok;
                 }
