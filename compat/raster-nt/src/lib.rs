@@ -1272,6 +1272,10 @@ mod tests {
             bootstrap.initial_x64_context(0x1B, 0x23, 0x80, &address_space),
             Err(UserContextError::InvalidReturnAddress)
         );
+        assert_eq!(
+            bootstrap.initial_x64_context(0x1B, 0x23, 0x700000, &address_space),
+            Err(UserContextError::InvalidReturnAddress)
+        );
     }
 
     #[test]
