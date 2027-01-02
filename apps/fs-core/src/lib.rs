@@ -1029,8 +1029,8 @@ mod tests {
 
         let mut primary = [0_u8; SECTOR_SIZE];
         let mut secondary = [0_u8; SECTOR_SIZE];
-        BlockDevice::read_sector(fs.device, 32, &mut primary).unwrap();
-        BlockDevice::read_sector(fs.device, 632, &mut secondary).unwrap();
+        fs.device.read_sector(32, &mut primary).unwrap();
+        fs.device.read_sector(632, &mut secondary).unwrap();
         assert_eq!(read_u32(&primary, 16).unwrap() & 0x0FFF_FFFF, 5);
         assert_eq!(read_u32(&primary, 20).unwrap() & 0x0FFF_FFFF, 0x0FFF_FFFF);
         assert_eq!(read_u32(&secondary, 16).unwrap() & 0x0FFF_FFFF, 5);
