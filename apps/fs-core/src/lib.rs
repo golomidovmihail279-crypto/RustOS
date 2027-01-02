@@ -35,6 +35,15 @@ pub struct DirectoryEntry {
 }
 
 impl DirectoryEntry {
+    pub const fn empty() -> Self {
+        Self {
+            attributes: 0,
+            first_cluster: 0,
+            size: 0,
+            short_name: [0; 11],
+        }
+    }
+
     pub fn is_directory(&self) -> bool { self.attributes & 0x10 != 0 }
     pub fn is_read_only(&self) -> bool { self.attributes & 0x01 != 0 }
     pub fn short_name(&self) -> &[u8; 11] { &self.short_name }
@@ -145,6 +154,100 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
                     part = next_part;
                 }
                 None => return Ok(entry),
+            }
+        }
+    }
+
+    /// Lists entries in a directory using FAT 8.3 short names.
+    ///
+    /// An empty path, "/" or "." selects the root directory. Nested paths are
+    /// resolved through lookup(). The method never allocates and stops when
+    /// the caller's fixed-capacity output slice is full.
+    pub fn list_directory(
+        &mut self,
+        path: &str,
+        output: &mut [DirectoryEntry],
+    ) -> Result<usize, FsError> {
+        let path = path.trim_matches(|character| character == '/' || character == '\\');
+        let start_cluster = if path.is_empty() || path == "." {
+            self.root_cluster
+        } else {
+            let entry = self.lookup(path)?;
+            if !entry.is_directory() {
+                return Err(FsError::NotDirectory);
+            }
+            self.validate_cluster(entry.first_cluster)?;
+            entry.first_cluster
+        };
+
+        self.read_directory_entries(start_cluster, output)
+    }
+
+    fn read_directory_entries(
+        &mut self,
+        start_cluster: u32,
+        output: &mut [DirectoryEntry],
+    ) -> Result<usize, FsError> {
+        self.validate_cluster(start_cluster)?;
+        if output.is_empty() {
+            return Ok(0);
+        }
+
+        let mut cluster = start_cluster;
+        let mut visited = 0u32;
+        let mut count = 0usize;
+
+        loop {
+            let first_sector = self.cluster_first_sector(cluster)?;
+            for sector_offset in 0..self.sectors_per_cluster {
+                let mut sector = [0_u8; SECTOR_SIZE];
+                self.read_volume_sector(first_sector + u64::from(sector_offset), &mut sector)?;
+
+                for raw in sector.chunks_exact(32) {
+                    if raw[0] == 0 {
+                        return Ok(count);
+                    }
+                    if raw[0] == 0xE5 || raw[0] == b'.' {
+                        continue;
+                    }
+
+                    let attributes = raw[11];
+                    if attributes == 0x0F || attributes & 0x08 != 0 {
+                        continue;
+                    }
+
+                    if count == output.len() {
+                        return Ok(count);
+                    }
+
+                    let high = read_u16(raw, 20)? as u32;
+                    let low = read_u16(raw, 26)? as u32;
+                    let mut short_name = [0_u8; 11];
+                    short_name.copy_from_slice(&raw[..11]);
+
+                    output[count] = DirectoryEntry {
+                        attributes,
+                        first_cluster: ((high << 16) | low) & FAT32_MASK,
+                        size: read_u32(raw, 28)?,
+                        short_name,
+                    };
+                    count += 1;
+                }
+            }
+
+            visited = visited.saturating_add(1);
+            if visited > self.cluster_count {
+                return Err(FsError::ClusterChainTooLong);
+            }
+
+            match self.next_cluster(cluster)? {
+                ClusterLink::End => return Ok(count),
+                ClusterLink::Next(next) => {
+                    if visited >= self.cluster_count {
+                        return Err(FsError::ClusterChainTooLong);
+                    }
+                    cluster = next;
+                }
             }
         }
     }
@@ -442,6 +545,47 @@ mod tests {
         assert_eq!(fs.root_cluster(), 2);
         assert_eq!(fs.sectors_per_cluster(), 1);
     }
+    #[test]
+    fn lists_root_directory_entries_without_volume_labels_or_lfn_records() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"Hello");
+        disk.add_entry(2, 1, &DOCS, 0x10, 4, 0);
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut entries = [super::DirectoryEntry::empty(); 4];
+        let count = fs.list_directory("/", &mut entries).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(entries[0].short_name(), &HELLO);
+        assert_eq!(entries[1].short_name(), &DOCS);
+        assert!(!entries[0].is_directory());
+        assert!(entries[1].is_directory());
+    }
+
+    #[test]
+    fn lists_nested_directory_entries_and_truncates_to_output_capacity() {
+        let mut disk = FakeDisk::new();
+        disk.set_fat(4, 0x0FFF_FFFF);
+        disk.add_entry(2, 0, &DOCS, 0x10, 4, 0);
+        disk.add_file(4, 0, &NOTE, 5, b"nested note");
+        disk.add_file(4, 1, &HELLO, 6, b"another note");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut entries = [super::DirectoryEntry::empty(); 1];
+        let count = fs.list_directory("docs", &mut entries).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(entries[0].short_name(), &NOTE);
+    }
+
+    #[test]
+    fn refuses_to_list_a_regular_file_as_a_directory() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"Hello");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut entries = [super::DirectoryEntry::empty(); 4];
+        assert_eq!(
+            fs.list_directory("HELLO.TXT", &mut entries),
+            Err(FsError::NotDirectory)
+        );
+    }
+
     #[test]
     fn reads_a_root_directory_file() {
         let mut disk = FakeDisk::new();
