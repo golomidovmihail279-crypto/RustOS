@@ -522,8 +522,176 @@ fn version_pattern_matches(pattern: &str, version: &str) -> Result<bool, RuleEva
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionManifestEntry {
+    pub id: String,
+    pub version_type: String,
+    pub url: String,
+    pub sha1: [u8; 20],
+    pub release_time: String,
+    pub updated_time: String,
+    pub compliance_level: Option<u16>,
+}
+
+impl VersionManifestEntry {
+    /// Converts the manifest entry to a checked download target.
+    pub fn download_artifact(&self) -> DownloadArtifact {
+        DownloadArtifact {
+            relative_path: format!("version-manifests/{}.json", self.id),
+            url: self.url.clone(),
+            expected_size: None,
+            expected_sha1: self.sha1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionManifest {
+    pub latest_release_id: String,
+    pub latest_snapshot_id: String,
+    pub versions: Vec<VersionManifestEntry>,
+}
+
+impl VersionManifest {
+    pub fn find(&self, id: &str) -> Option<&VersionManifestEntry> {
+        self.versions.iter().find(|entry| entry.id == id)
+    }
+
+    pub fn latest_release(&self) -> Option<&VersionManifestEntry> {
+        self.find(&self.latest_release_id)
+    }
+
+    pub fn latest_snapshot(&self) -> Option<&VersionManifestEntry> {
+        self.find(&self.latest_snapshot_id)
+    }
+
+    pub fn version_ids(&self) -> impl Iterator<Item = &str> {
+        self.versions.iter().map(|entry| entry.id.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionManifestError {
+    InvalidJson(JsonError),
+    InvalidRoot,
+    MissingLatestVersion,
+    InvalidEntry,
+    InvalidVersionId,
+    DuplicateVersionId,
+    InvalidSha1,
+    TooManyVersions,
+}
+
+fn valid_version_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+')
+        })
+}
+
+pub fn parse_version_manifest(input: &str) -> Result<VersionManifest, VersionManifestError> {
+    let root = parse_json(input).map_err(VersionManifestError::InvalidJson)?;
+    if !matches!(root, JsonValue::Object(_)) { return Err(VersionManifestError::InvalidRoot); }
+
+    let latest = root.get("latest").ok_or(VersionManifestError::MissingLatestVersion)?;
+    let latest_release_id = required_string(latest, "release")
+        .map_err(|_| VersionManifestError::MissingLatestVersion)?.to_string();
+    let latest_snapshot_id = required_string(latest, "snapshot")
+        .map_err(|_| VersionManifestError::MissingLatestVersion)?.to_string();
+
+    let entries = root.get("versions")
+        .and_then(JsonValue::as_array)
+        .ok_or(VersionManifestError::InvalidRoot)?;
+    if entries.len() > 100_000 { return Err(VersionManifestError::TooManyVersions); }
+
+    let mut ids = BTreeSet::new();
+    let mut versions = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = required_string(entry, "id")
+            .map_err(|_| VersionManifestError::InvalidEntry)?.to_string();
+        if !valid_version_id(&id) { return Err(VersionManifestError::InvalidVersionId); }
+        if !ids.insert(id.clone()) { return Err(VersionManifestError::DuplicateVersionId); }
+
+        let version_type = required_string(entry, "type")
+            .map_err(|_| VersionManifestError::InvalidEntry)?.to_string();
+        let url = required_string(entry, "url")
+            .map_err(|_| VersionManifestError::InvalidEntry)?.to_string();
+        let sha1 = parse_sha1(required_string(entry, "sha1")
+            .map_err(|_| VersionManifestError::InvalidEntry)?)
+            .map_err(|_| VersionManifestError::InvalidSha1)?;
+        let release_time = required_string(entry, "releaseTime")
+            .map_err(|_| VersionManifestError::InvalidEntry)?.to_string();
+        let updated_time = required_string(entry, "time")
+            .map_err(|_| VersionManifestError::InvalidEntry)?.to_string();
+        let compliance_level = entry.get("complianceLevel").map(|value| {
+            let level = value.as_u64().ok_or(VersionManifestError::InvalidEntry)?;
+            u16::try_from(level).map_err(|_| VersionManifestError::InvalidEntry)
+        }).transpose()?;
+
+        versions.push(VersionManifestEntry {
+            id,
+            version_type,
+            url,
+            sha1,
+            release_time,
+            updated_time,
+            compliance_level,
+        });
+    }
+
+    if !ids.contains(&latest_release_id) || !ids.contains(&latest_snapshot_id) {
+        return Err(VersionManifestError::MissingLatestVersion);
+    }
+
+    Ok(VersionManifest {
+        latest_release_id,
+        latest_snapshot_id,
+        versions,
+    })
+}
+
 #[cfg(test)]
-mod tests {
+mod tests {    #[test]
+    fn parses_root_version_manifest_and_resolves_latest_entries() {
+        let json = alloc::format!(r#"{{
+            "latest":{{"release":"1.20.1","snapshot":"24w14a"}},
+            "versions":[
+                {{"id":"1.20.1","type":"release","url":"https://piston-meta.mojang.com/release.json","sha1":"{SHA1}","releaseTime":"2023-06-12T12:00:00+00:00","time":"2023-06-12T12:00:00+00:00","complianceLevel":1}},
+                {{"id":"24w14a","type":"snapshot","url":"https://piston-meta.mojang.com/snapshot.json","sha1":"{SHA1}","releaseTime":"2024-04-02T12:00:00+00:00","time":"2024-04-02T12:00:00+00:00"}}
+            ]
+        }}"#);
+        let manifest = parse_version_manifest(&json).unwrap();
+        assert_eq!(manifest.latest_release().unwrap().id, "1.20.1");
+        assert_eq!(manifest.latest_snapshot().unwrap().id, "24w14a");
+        assert_eq!(manifest.find("24w14a").unwrap().version_type, "snapshot");
+        assert_eq!(manifest.versions.len(), 2);
+
+        let artifact = manifest.latest_release().unwrap().download_artifact();
+        assert_eq!(artifact.relative_path, "version-manifests/1.20.1.json");
+        assert_eq!(artifact.validate(&["piston-meta.mojang.com"]), Ok(()));
+    }
+
+    #[test]
+    fn rejects_duplicate_or_unsafe_version_ids() {
+        let duplicate = alloc::format!(r#"{{
+            "latest":{{"release":"1.20.1","snapshot":"1.20.1"}},
+            "versions":[
+                {{"id":"1.20.1","type":"release","url":"https://piston-meta.mojang.com/a","sha1":"{SHA1}","releaseTime":"t","time":"t"}},
+                {{"id":"1.20.1","type":"release","url":"https://piston-meta.mojang.com/b","sha1":"{SHA1}","releaseTime":"t","time":"t"}}
+            ]
+        }}"#);
+        assert_eq!(parse_version_manifest(&duplicate), Err(VersionManifestError::DuplicateVersionId));
+
+        let unsafe_id = alloc::format!(r#"{{
+            "latest":{{"release":"../x","snapshot":"../x"}},
+            "versions":[{{"id":"../x","type":"release","url":"https://piston-meta.mojang.com/a","sha1":"{SHA1}","releaseTime":"t","time":"t"}}]
+        }}"#);
+        assert_eq!(parse_version_manifest(&unsafe_id), Err(VersionManifestError::InvalidVersionId));
+    }
+
+
     use super::*;
 
     const SHA1: &str = "0123456789abcdef0123456789abcdef01234567";
