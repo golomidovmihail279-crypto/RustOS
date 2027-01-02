@@ -53,7 +53,7 @@ jobs:
         run: cargo build --release --package rustos --features ring3-smoke
 
       - name: Test Rust browser, office, VM, and compatibility cores
-        run: cargo test --package rustos-shell-core --package rustos-exception-core --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-vm-core --package rustos-user-access-core --package rustos-security-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package raster-pe --package raster-loader --package raster-nt --package rustos-framebuffer-core
+        run: cargo test --package rustos-shell-core --package rustos-exception-core --package rustos-browser-core --package rustos-office-core --package rustos-sheets-core --package rustos-input-core --package rustos-memory-core --package rustos-vm-core --package rustos-user-access-core --package rustos-security-core --package rustos-heap-core --package rustos-task-core --package rustos-fat32-core --package raster-pe --package raster-loader --package raster-nt --package rustos-framebuffer-core --package rustos-rustlauncher-core
 
       - name: Boot the kernel in QEMU
         run: cargo run --release --package rustos --bin qemu-smoke --features ring3-smoke
