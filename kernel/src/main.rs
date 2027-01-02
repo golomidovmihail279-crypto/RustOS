@@ -37,6 +37,11 @@ use rustos_user_access_core::{UserAccess, UserAccessError};
 use uart_16550::backend::PioBackend;
 use uart_16550::{Config, Uart16550Tty};
 
+#[cfg(feature = "ring3-smoke")]
+const ATA_WRITE_TEST_BEFORE: &[u8] = b"RUSTOS-ATA-WRITE-TEST-V1";
+#[cfg(feature = "ring3-smoke")]
+const ATA_WRITE_TEST_AFTER: &[u8] = b"RUSTOS-ATA-WRITE-OK-V1";
+
 static BOOTLOADER_CONFIG: BootloaderConfig = {
     let mut config = BootloaderConfig::new_default();
     config.mappings.physical_memory = Some(Mapping::Dynamic);
@@ -761,7 +766,42 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
     }
 
+    // The QEMU-only storage fixture carries a unique sentinel in its final,
+    // otherwise unallocated sector. Only that exact test disk is writable here;
+    // a real disk without the sentinel is never modified.
+    #[cfg(feature = "ring3-smoke")]
+    let ata_write_probe_ok = {
+        match ata_disks.get_mut(1).and_then(Option::as_mut) {
+            Some(disk) if disk.capacity_sectors() > 0 => {
+                let scratch_lba = disk.capacity_sectors() - 1;
+                let mut original = [0_u8; SECTOR_SIZE];
+                if disk.read_sector(scratch_lba, &mut original).is_ok()
+                    && &original[..ATA_WRITE_TEST_BEFORE.len()] == ATA_WRITE_TEST_BEFORE
+                {
+                    let mut replacement = original;
+                    replacement[..ATA_WRITE_TEST_AFTER.len()]
+                        .copy_from_slice(ATA_WRITE_TEST_AFTER);
+                    disk.write_sector(scratch_lba, &replacement).is_ok()
+                        && {
+                            let mut readback = [0_u8; SECTOR_SIZE];
+                            disk.read_sector(scratch_lba, &mut readback).is_ok()
+                                && &readback[..ATA_WRITE_TEST_AFTER.len()] == ATA_WRITE_TEST_AFTER
+                        }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    };
+
     if let Some(output) = uart.as_mut() {
+        #[cfg(feature = "ring3-smoke")]
+        let _ = writeln!(
+            output,
+            "RUSTOS_ATA_WRITE_READY sector_write_flush_readback={}",
+            ata_write_probe_ok
+        );
         let _ = writeln!(output);
         let _ = writeln!(output, "================================");
         let _ = writeln!(output, "             RustOS");
