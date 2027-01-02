@@ -963,7 +963,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
 
         #[cfg(feature = "ring3-smoke")]
-        if timer_reported {
+        if timer_reported && keyboard::processed_key_events() > 0 {
+            // Wait for one decoded keyboard event so the QEMU smoke test can
+            // verify input before the opt-in probe deliberately halts the CPU.
             // Exercise a real cooperative kernel stack switch before the
             // one-way ring-3 smoke probe. This is not pre-emptive scheduling.
             let switches = context::run_smoke(&context_switch_stack, physical_offset)

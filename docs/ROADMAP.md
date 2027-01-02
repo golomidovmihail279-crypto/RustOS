@@ -80,10 +80,14 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Add an allocator API for registering additional writable mapped memory regions
 - [x] Map 64 physical frames into a dedicated virtual range and register a 256-KiB heap extension at boot; verify cross-region allocation and reuse in QEMU
 - [ ] Complete virtual-memory management: private address spaces, demand paging, and user mappings
-- [ ] Block-device interface
+- [x] 512-byte block-device interface connected to the FAT32 reader
 - [x] Read-only no_std FAT32 parser core with 8.3 lookup and bounded file reads
-- [ ] Long-file-name support, partition discovery, FAT32 writes, and physical storage controller driver
-- [ ] Writable filesystem
+- [x] Read-only ATA PIO driver for primary IDE master/slave devices with bounded polling and LBA28 validation
+- [x] QEMU end-to-end test that reads an exact file from a second IDE-attached FAT32 disk
+- [x] Primary MBR FAT32 partition probing and FAT32 superfloppy detection
+- [ ] Secondary IDE channels, AHCI, NVMe, SATA-native mode, GPT and extended partition support
+- [ ] FAT long-file-name support and broader filesystem validation
+- [ ] FAT32 writes and a crash-safe writable filesystem
 - [x] Fixed-capacity no_std round-robin task policy core (ready, running, blocked, exited, reap)
 - [ ] Kernel context switching, task stacks, and user/kernel address-space separation
 - [ ] System call and IPC interfaces
