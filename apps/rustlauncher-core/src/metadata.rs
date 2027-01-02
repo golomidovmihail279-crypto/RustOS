@@ -7,7 +7,7 @@ extern crate alloc;
 
 use alloc::{collections::BTreeSet, format, string::{String, ToString}, vec::Vec};
 
-use crate::{tokenize_legacy_game_arguments, validate_download_plan, DownloadArtifact, DownloadError, LegacyArgumentError};
+use crate::{contains_control, tokenize_legacy_game_arguments, validate_download_plan, DownloadArtifact, DownloadError, LegacyArgumentError};
 
 pub const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
@@ -1173,7 +1173,10 @@ pub fn parse_version_metadata(input: &str) -> Result<MinecraftVersionMetadata, M
                 if library_downloads.len() >= 100_000 { return Err(MetadataError::TooManyLibraries); }
                 let path = required_string(artifact, "path")?.to_string();
                 let parsed = optional_download(Some(artifact), path)?.ok_or(MetadataError::InvalidField)?;
-                library_downloads.push(parsed);
+                let rules = library.get("rules").map(|value| {
+                    value.as_array().map(|items| items.to_vec()).ok_or(MetadataError::InvalidField)
+                }).transpose()?;
+                library_downloads.push(LibraryMetadata { artifact: parsed, rules });
             }
         }
     }
