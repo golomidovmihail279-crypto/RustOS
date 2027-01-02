@@ -1112,7 +1112,7 @@ mod tests {
             "downloads":{{"client":{{"url":"https://piston-data.mojang.com/client.jar","sha1":"{SHA1}","size":1000}}}},
             "arguments":{{
                 "jvm":["-XstartOnFirstThread"],
-                "game":["--username","${auth_player_name}",{{"rules":[],"value":"--demo"}}]
+                "game":["--username","${{auth_player_name}}",{{"rules":[],"value":"--demo"}}]
             }},
             "libraries":[{{"downloads":{{"artifact":{{"path":"org/example/a.jar","url":"https://libraries.minecraft.net/a.jar","sha1":"{SHA1}","size":500}}}}}}]
         }}"#);
