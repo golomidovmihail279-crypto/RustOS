@@ -773,7 +773,9 @@ mod tests {
         assert!(session_debug.contains("[REDACTED]"));
         assert!(!session_debug.contains("secret-token"));
 
-        let plan = LaunchPlan::build(&profile(), &artifacts(), &session).unwrap();
+        let mut launch_artifacts = artifacts();
+        launch_artifacts.game_arguments.push("--accessToken=${auth_access_token}".into());
+        let plan = LaunchPlan::build(&profile(), &launch_artifacts, &session).unwrap();
         let plan_debug = alloc::format!("{:?}", plan);
         assert!(plan_debug.contains("[REDACTED]"));
         assert!(!plan_debug.contains("secret-token"));
