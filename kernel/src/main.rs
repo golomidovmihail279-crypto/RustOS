@@ -9,6 +9,7 @@ mod framebuffer;
 #[cfg(feature = "ring3-smoke")]
 mod context;
 mod cpu;
+mod ata;
 mod gdt;
 mod interrupts;
 mod keyboard;
@@ -607,6 +608,23 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     let mut uart = serial();
 
+    // Probe the primary IDE channel in polling mode. The driver is read-only;
+    // no filesystem is mounted for writing and an absent disk is non-fatal.
+    let mut ata_disks = ata::AtaPioDisk::probe_primary();
+    let mut ata_device_count = 0usize;
+    let mut fat32_probe_ok = false;
+    let mut fat32_probe_bytes = 0usize;
+    for disk in ata_disks.iter_mut().flatten() {
+        ata_device_count += 1;
+        let mut probe_buffer = [0_u8; 64];
+        if let Ok(length) = ata::read_rustos_txt(disk, &mut probe_buffer) {
+            if &probe_buffer[..length] == b"RustOS ATA PIO storage test\n" {
+                fat32_probe_ok = true;
+                fat32_probe_bytes = length;
+            }
+        }
+    }
+
     if let Some(output) = uart.as_mut() {
         let _ = writeln!(output);
         let _ = writeln!(output, "================================");
@@ -623,6 +641,21 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             security_features.smap
         );
         let _ = writeln!(output, "RUSTOS_SECURITY_READY");
+        let _ = writeln!(output, "ATA PIO primary channel: {} device(s)", ata_device_count);
+        let _ = writeln!(output, "RUSTOS_ATA_READY devices={}", ata_device_count);
+        let _ = writeln!(
+            output,
+            "FAT32 read-only probe: found test file: {}, bytes: {}",
+            fat32_probe_ok,
+            fat32_probe_bytes
+        );
+        if fat32_probe_ok {
+            let _ = writeln!(
+                output,
+                "RUSTOS_FAT32_READ_READY bytes={} content=true",
+                fat32_probe_bytes
+            );
+        }
         let _ = writeln!(output, "RUSTOS_EXCEPTION_DIAGNOSTICS_READY");
         let _ = writeln!(output, "Framebuffer console: available {}", display_ready);
         let _ = writeln!(output, "RUSTOS_CONSOLE_INIT_DONE");
