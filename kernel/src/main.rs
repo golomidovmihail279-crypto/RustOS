@@ -45,6 +45,8 @@ const ATA_WRITE_TEST_BEFORE: &[u8] = b"RUSTOS-ATA-WRITE-TEST-V1";
 const ATA_WRITE_TEST_AFTER: &[u8] = b"RUSTOS-ATA-WRITE-OK-V1";
 #[cfg(feature = "ring3-smoke")]
 const FAT32_CREATE_TEST_CONTENT: &[u8] = b"RustOS FAT32 create-file test\n";
+#[cfg(feature = "ring3-smoke")]
+const FAT32_REPLACE_TEST_CONTENT: &[u8] = b"RustOS FAT32 replacement test data\n";
 
 static BOOTLOADER_CONFIG: BootloaderConfig = {
     let mut config = BootloaderConfig::new_default();
@@ -863,6 +865,57 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         false
     };
 
+    #[cfg(feature = "ring3-smoke")]
+    let fat32_replace_probe_ok = if fat32_create_probe_ok {
+        match ata_disks.get_mut(1).and_then(Option::as_mut) {
+            Some(disk) => {
+                let mut old_cluster_scratch = [0_u32; 8];
+                let mut new_cluster_scratch = [0_u32; 8];
+                match ata::replace_fat32_file(
+                    disk,
+                    "QEMU.TXT",
+                    FAT32_REPLACE_TEST_CONTENT,
+                    &mut old_cluster_scratch,
+                    &mut new_cluster_scratch,
+                ) {
+                    Ok(report) => {
+                        let mut readback = [0_u8; 64];
+                        let content_ok = ata::read_fat32_file(
+                            disk,
+                            "QEMU.TXT",
+                            &mut readback,
+                        )
+                        .is_ok_and(|length| {
+                            &readback[..length] == FAT32_REPLACE_TEST_CONTENT
+                        });
+
+                        let mut entries = [DirectoryEntry::empty(); 8];
+                        let directory_ok = ata::list_fat32_directory(
+                            disk,
+                            "/",
+                            &mut entries,
+                        )
+                        .is_ok_and(|count| {
+                            entries[..count].iter().any(|entry| {
+                                entry.short_name() == report.entry.short_name()
+                                    && entry.first_cluster == report.entry.first_cluster
+                                    && entry.size == FAT32_REPLACE_TEST_CONTENT.len() as u32
+                            })
+                        });
+
+                        content_ok && directory_ok
+                            && report.cleanup_complete
+                            && report.reclaimed_clusters > 0
+                    }
+                    Err(_) => false,
+                }
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+
     if let Some(output) = uart.as_mut() {
         #[cfg(feature = "ring3-smoke")]
         let _ = writeln!(
@@ -875,6 +928,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             output,
             "RUSTOS_FAT32_CREATE_READY file_readback={}",
             fat32_create_probe_ok
+        );
+        #[cfg(feature = "ring3-smoke")]
+        let _ = writeln!(
+            output,
+            "RUSTOS_FAT32_REPLACE_READY readback={} cleanup={}",
+            fat32_replace_probe_ok,
+            fat32_replace_probe_ok
         );
         let _ = writeln!(output);
         let _ = writeln!(output, "================================");
