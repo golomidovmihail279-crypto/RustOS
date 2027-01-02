@@ -693,6 +693,10 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
         entry.fill(0);
         entry[..11].copy_from_slice(&short_name);
         entry[11] = 0x20; // Archive attribute.
+        // Valid FAT date epoch: 1980-01-01. Time remains midnight.
+        put_u16(entry, 16, 0x0021);
+        put_u16(entry, 18, 0x0021);
+        put_u16(entry, 24, 0x0021);
         put_u16(entry, 20, (first_cluster >> 16) as u16);
         put_u16(entry, 26, first_cluster as u16);
         put_u32(entry, 28, file_size);
@@ -1000,6 +1004,11 @@ mod tests {
         assert_eq!(created.short_name(), b"NEW     TXT");
         assert_eq!(created.first_cluster, 4);
         assert_eq!(created.size, b"new file contents".len() as u32);
+        let mut directory_sector = [0_u8; SECTOR_SIZE];
+        fs.device.read_sector(1232, &mut directory_sector).unwrap();
+        assert_eq!(read_u16(&directory_sector, 16 + 32).unwrap(), 0x0021);
+        assert_eq!(read_u16(&directory_sector, 18 + 32).unwrap(), 0x0021);
+        assert_eq!(read_u16(&directory_sector, 24 + 32).unwrap(), 0x0021);
 
         let mut output = [0_u8; 64];
         let length = fs.read_file("NEW.TXT", &mut output).unwrap();
