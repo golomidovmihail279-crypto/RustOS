@@ -866,7 +866,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     };
 
     #[cfg(feature = "ring3-smoke")]
-    let fat32_replace_probe_ok = if fat32_create_probe_ok {
+    let (fat32_replace_readback_ok, fat32_replace_cleanup_ok) = if fat32_create_probe_ok {
         match ata_disks.get_mut(1).and_then(Option::as_mut) {
             Some(disk) => {
                 let mut old_cluster_scratch = [0_u32; 8];
@@ -903,17 +903,18 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                             })
                         });
 
-                        content_ok && directory_ok
-                            && report.cleanup_complete
-                            && report.reclaimed_clusters > 0
+                        (
+                            content_ok && directory_ok,
+                            report.cleanup_complete && report.reclaimed_clusters > 0,
+                        )
                     }
-                    Err(_) => false,
+                    Err(_) => (false, false),
                 }
             }
-            None => false,
+            None => (false, false),
         }
     } else {
-        false
+        (false, false)
     };
 
     if let Some(output) = uart.as_mut() {
@@ -933,8 +934,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         let _ = writeln!(
             output,
             "RUSTOS_FAT32_REPLACE_READY readback={} cleanup={}",
-            fat32_replace_probe_ok,
-            fat32_replace_probe_ok
+            fat32_replace_readback_ok,
+            fat32_replace_cleanup_ok
         );
         let _ = writeln!(output);
         let _ = writeln!(output, "================================");
