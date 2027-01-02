@@ -470,6 +470,9 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, AcpiError> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+    use std::vec;
+    use std::vec::Vec;
     use super::{
         AcpiError, Madt, RootTable, RootTableKind, Rsdp, Sdt, checksum, SDT_HEADER_LENGTH,
     };
