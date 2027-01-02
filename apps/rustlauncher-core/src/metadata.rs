@@ -695,13 +695,13 @@ mod tests {
             "id":"1.20.1",
             "mainClass":"Main",
             "arguments":{"game":[
-                "--user","\${auth_player_name}",
+                "--user","${auth_player_name}",
                 {"rules":[{"action":"allow","os":{"name":"linux"}}],"value":"--linux"}
             ]}
         }"#;
         let parsed = parse_version_metadata(modern).unwrap();
         let (_, args) = parsed.resolved_arguments(&linux_platform()).unwrap();
-        assert_eq!(args, alloc::vec!["--user", "\${auth_player_name}", "--linux"]);
+        assert_eq!(args, alloc::vec!["--user", "${auth_player_name}", "--linux"]);
     }
 
     #[test]
@@ -1018,7 +1018,7 @@ mod tests {
             "downloads":{{"client":{{"url":"https://piston-data.mojang.com/client.jar","sha1":"{SHA1}","size":1000}}}},
             "arguments":{{
                 "jvm":["-XstartOnFirstThread"],
-                "game":["--username","\${auth_player_name}",{{"rules":[],"value":"--demo"}}]
+                "game":["--username","${auth_player_name}",{{"rules":[],"value":"--demo"}}]
             }},
             "libraries":[{{"downloads":{{"artifact":{{"path":"org/example/a.jar","url":"https://libraries.minecraft.net/a.jar","sha1":"{SHA1}","size":500}}}}}}]
         }}"#);
