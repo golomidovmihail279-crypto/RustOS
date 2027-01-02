@@ -91,6 +91,11 @@ extern "x86-interrupt" fn timer_interrupt_handler(_frame: InterruptStackFrame) {
     unsafe {
         send_eoi(0);
     }
+
+    // The timer scheduler is inactive during normal boot and the earlier
+    // cooperative probe. During its bounded test, it may switch away from
+    // this interrupt frame and resume it later on the same task's stack.
+    crate::context::on_timer_interrupt();
 }
 
 extern "x86-interrupt" fn keyboard_interrupt_handler(_frame: InterruptStackFrame) {

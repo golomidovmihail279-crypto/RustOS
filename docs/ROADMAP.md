@@ -42,7 +42,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Connect syscall service callbacks to real process/thread/object tables, capabilities, and user-memory copy helpers
 - [x] Add an x86_64 cooperative kernel context-switch primitive that saves/restores callee-saved registers and RSP; verify repeated stack yields, canary integrity, and unmapped guards in the opt-in QEMU smoke test
 - [x] Connect the round-robin policy to real cooperative kernel contexts with two guarded stacks, repeated yields, task exit/reap, and QEMU verification
-- [ ] Add timer-driven pre-emption and interrupt-safe context switching
+- [x] Add single-CPU PIT IRQ0 pre-emption for two guarded kernel tasks; preserve RFLAGS and resume suspended interrupt frames; QEMU verifies repeated switches, progress, exit/reap, and return to the boot context
+- [ ] Generalize pre-emption to a long-running kernel scheduler with SMP, FPU/XSAVE ownership, ring-3 tasks, per-task RSP0, and live stack-canary enforcement
 - [ ] Generalize the one-off ring-3 probe into reusable process/thread entry contexts and per-thread kernel-stack/RSP0 switching
 - [ ] Add per-process address-space ownership/lifetime, SMP-safe page-table synchronization, and strict syscall validation
 - [ ] Audit every unsafe block and low-level CPU instruction; document its invariants
@@ -91,7 +92,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] FAT32 writes and a crash-safe writable filesystem
 - [x] Fixed-capacity no_std round-robin task policy core (ready, running, blocked, exited, reap)
 - [x] Cooperative kernel context switching with guarded task stacks, round-robin dispatch, and exit/reap verification in QEMU
-- [ ] Timer-driven pre-emption and user/kernel task address-space ownership
+- [x] QEMU-verified single-CPU PIT-driven pre-emption between two bounded kernel tasks
+- [ ] General-purpose task scheduler with per-task address spaces, ring-3 execution, SMP, and FPU/XSAVE state management
 - [ ] System call and IPC interfaces
 
 ## Milestone 3 — Laptop support

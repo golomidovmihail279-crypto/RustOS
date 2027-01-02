@@ -424,6 +424,30 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         );
     }
 
+    // Exercise true timer pre-emption on the same pair of guarded stacks.
+    // Neither task calls yield: the PIT handler must save its interrupted
+    // context, run the other task, and eventually return to this boot context.
+    let preemption_report = context::run_timer_preemption_test(
+        &scheduler_stack_a,
+        &scheduler_stack_b,
+        physical_offset,
+    )
+    .unwrap_or_else(|error| panic!("PIT pre-emption test failed: {:?}", error));
+
+    if let Some(mut output) = serial() {
+        let _ = writeln!(
+            output,
+            "RUSTOS_PREEMPTION_READY ticks={} switches={} completed={} runs={},{} progress={},{}",
+            preemption_report.elapsed_ticks,
+            preemption_report.task_switches,
+            preemption_report.tasks_completed,
+            preemption_report.first_task_runs,
+            preemption_report.second_task_runs,
+            preemption_report.first_task_progress,
+            preemption_report.second_task_progress
+        );
+    }
+
     if let (Some(allocator), Some(manager)) =
         (physical_allocator.as_mut(), kernel_vm.as_mut())
     {

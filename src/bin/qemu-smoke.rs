@@ -35,6 +35,7 @@ const ATA_MARKER_PREFIX: &str = "RUSTOS_ATA_READY devices=";
 const FAT32_READ_MARKER: &str = "RUSTOS_FAT32_READ_READY";
 const FAT32_LIST_MARKER: &str = "RUSTOS_FAT32_LIST_READY";
 const SCHEDULER_MARKER: &str = "RUSTOS_SCHEDULER_READY";
+const PREEMPTION_MARKER: &str = "RUSTOS_PREEMPTION_READY";
 const DESKTOP_MARKER: &str = "RUSTOS_DESKTOP_READY";
 const KEY_EVENT_MARKER: &str = "RUSTOS_KEY_EVENT=a";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -334,6 +335,7 @@ fn main() -> ExitCode {
     let mut fat32_read_ready = false;
     let mut fat32_list_ready = false;
     let mut scheduler_ready = false;
+    let mut preemption_ready = false;
     let mut keyboard_test_sent = false;
     let mut keyboard_event_ready = false;
 
@@ -521,10 +523,40 @@ fn main() -> ExitCode {
                         && line.contains("runs=4,4")
                         && line.contains("steps=3,3");
                 }
+                if line.contains(PREEMPTION_MARKER) {
+                    let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+                    let number = |prefix: &str| {
+                        fields.iter()
+                            .find_map(|field| field.strip_prefix(prefix))
+                            .and_then(|value| value.parse::<u64>().ok())
+                    };
+                    let progress_ok = fields.iter()
+                        .find_map(|field| field.strip_prefix("progress="))
+                        .is_some_and(|value| {
+                            let mut values = value.split(',');
+                            let first = values.next().and_then(|part| part.parse::<u64>().ok());
+                            let second = values.next().and_then(|part| part.parse::<u64>().ok());
+                            matches!((first, second), (Some(a), Some(b)) if a > 0 && b > 0)
+                        });
+                    let runs_ok = fields.iter()
+                        .find_map(|field| field.strip_prefix("runs="))
+                        .is_some_and(|value| {
+                            let mut values = value.split(',');
+                            let first = values.next().and_then(|part| part.parse::<u64>().ok());
+                            let second = values.next().and_then(|part| part.parse::<u64>().ok());
+                            matches!((first, second), (Some(a), Some(b)) if a > 1 && b > 1)
+                        });
+
+                    preemption_ready = number("ticks=").is_some_and(|value| value >= 12)
+                        && number("switches=").is_some_and(|value| value >= 8)
+                        && number("completed=").is_some_and(|value| value == 2)
+                        && progress_ok
+                        && runs_ok;
+                }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
                 }
-                if timer_ready && context_switch_ready && ring3_probe_ready && syscall_gate_ready && ring3_trap_ready {
+                if timer_ready && context_switch_ready && ring3_probe_ready && syscall_gate_ready && ring3_trap_ready && preemption_ready {
                     break;
                 }
             }
@@ -589,13 +621,14 @@ fn main() -> ExitCode {
         && fat32_read_ready
         && fat32_list_ready
         && scheduler_ready
+        && preemption_ready
         && (!cfg!(unix) || (keyboard_test_sent && keyboard_event_ready))
     {
-        println!("RustOS QEMU boot, PS/2 keyboard end-to-end input, ATA PIO primary-channel detection, read-only FAT32 file read and directory listing, cooperative round-robin kernel scheduler, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
+        println!("RustOS QEMU boot, PS/2 keyboard end-to-end input, ATA PIO primary-channel detection, read-only FAT32 file read and directory listing, cooperative round-robin and PIT-preemptive kernel schedulers, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}, ATA devices: {}, FAT32 test read: {}, FAT32 directory listing: {}, cooperative scheduler: {}, key injected: {}, key event: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}, ATA devices: {}, FAT32 test read: {}, FAT32 directory listing: {}, cooperative scheduler: {}, PIT pre-emption: {}, key injected: {}, key event: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -636,6 +669,7 @@ fn main() -> ExitCode {
             fat32_read_ready,
             fat32_list_ready,
             scheduler_ready,
+            preemption_ready,
             keyboard_test_sent,
             keyboard_event_ready
         );
