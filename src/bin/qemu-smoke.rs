@@ -18,6 +18,7 @@ const EXCEPTION_DIAGNOSTICS_MARKER: &str = "RUSTOS_EXCEPTION_DIAGNOSTICS_READY";
 const CPU_MARKER: &str = "RUSTOS_CPU_READY";
 const DOUBLE_FAULT_IST_MARKER: &str = "RUSTOS_DOUBLE_FAULT_IST_READY";
 const KERNEL_STACK_MARKER: &str = "RUSTOS_KERNEL_STACK_READY";
+const CONTEXT_SWITCH_MARKER: &str = "RUSTOS_CONTEXT_SWITCH_READY";
 const USER_GDT_MARKER: &str = "RUSTOS_USER_GDT_READY";
 const RING3_PROBE_MARKER: &str = "RUSTOS_RING3_PROBE_READY";
 const RING3_TRAP_MARKER: &str = "RUSTOS_RING3_TRAP_READY";
@@ -101,6 +102,7 @@ fn main() -> ExitCode {
     let mut double_fault_ist_configuration_ready = false;
     let mut kernel_stack_marker_seen = false;
     let mut kernel_stack_configuration_ready = false;
+    let mut context_switch_ready = false;
     let mut user_gdt_ready = false;
     let mut ring3_probe_ready = false;
     let mut ring3_trap_ready = false;
@@ -192,6 +194,11 @@ fn main() -> ExitCode {
                 if line.contains(KERNEL_STACK_MARKER) {
                     kernel_stack_marker_seen = true;
                 }
+                if line.contains(CONTEXT_SWITCH_MARKER) {
+                    context_switch_ready = line.contains("steps=3")
+                        && line.contains("canary=true")
+                        && line.contains("guards=true");
+                }
                 if line.contains("Kernel task stack:") {
                     kernel_stack_configuration_ready =
                         line.contains("32768 bytes")
@@ -259,7 +266,7 @@ fn main() -> ExitCode {
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
                 }
-                if timer_ready && ring3_probe_ready && syscall_gate_ready && ring3_trap_ready {
+                if timer_ready && context_switch_ready && ring3_probe_ready && syscall_gate_ready && ring3_trap_ready {
                     break;
                 }
             }
@@ -305,6 +312,7 @@ fn main() -> ExitCode {
         && double_fault_ist_configuration_ready
         && kernel_stack_marker_seen
         && kernel_stack_configuration_ready
+        && context_switch_ready
         && user_gdt_ready
         && ring3_probe_ready
         && syscall_gate_ready
@@ -320,11 +328,11 @@ fn main() -> ExitCode {
         && gpu_ready
         && desktop_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt, PCI inventory, PCI graphics-adapter inventory, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
+        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -347,6 +355,7 @@ fn main() -> ExitCode {
             double_fault_ist_configuration_ready,
             kernel_stack_marker_seen,
             kernel_stack_configuration_ready,
+            context_switch_ready,
             address_space_marker_seen,
             address_space_configuration_ready,
             user_range_marker_seen,
