@@ -825,22 +825,6 @@ mod tests {    #[test]
         assert!(matches!(parsed.game_arguments.first(), Some(JsonValue::Object(_))));
     }
 }
- | '^') {
-            tail.push(ch);
-            tail.extend(chars);
-            break;
-        }
-        prefix.push(ch);
-    }
-
-    match tail.as_str() {
-        "" if anchored => Ok(version.starts_with(&prefix)),
-        "" => Ok(version.contains(&prefix)),
-        "$" if anchored => Ok(version == prefix),
-        ".*" | ".*$" if anchored => Ok(version.starts_with(&prefix)),
-        _ => Err(RuleEvaluationError::UnsupportedVersionPattern),
-    }
-}
 
 fn rule_matches(
     rule: &JsonValue,
