@@ -667,6 +667,149 @@ pub struct ThreadBootstrap {
     pub teb_address: u64,
 }
 
+/// Initial general-purpose and privilege-return state for an x86-64 user thread.
+///
+/// This is a validated register image, not a live CPU context. The kernel must
+/// write the return address at RSP, install the supplied selectors, map the
+/// stack and entry point in the process page tables, and enter ring 3 through
+/// a controlled IRETQ path before this thread can execute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X64UserContext {
+    pub rax: u64,
+    pub rbx: u64,
+    pub rcx: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub rbp: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    pub r11: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub rip: u64,
+    pub rsp: u64,
+    pub rflags: u64,
+    pub cs: u16,
+    pub ss: u16,
+    pub return_address: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserContextError {
+    InvalidSelectors,
+    InvalidEntryPoint,
+    InvalidReturnAddress,
+    InvalidStackMapping,
+    InvalidStackAlignment,
+    StackTooSmall,
+    AddressOverflow,
+}
+
+impl ThreadBootstrap {
+    /// Builds the initial Windows x64 thread register state.
+    ///
+    /// The entry argument is placed in RCX per the Windows x64 ABI. RSP points
+    /// at a synthetic return address and is 8 modulo 16, as at normal function
+    /// entry; the caller must reserve the 32-byte shadow/home area above it.
+    /// IF and IOPL are cleared so user code cannot enable interrupts or gain
+    /// direct port-I/O privileges.
+    pub fn initial_x64_context<const N: usize>(
+        self,
+        user_code_selector: u16,
+        user_data_selector: u16,
+        return_address: u64,
+        address_space: &AddressSpace<N>,
+    ) -> Result<X64UserContext, UserContextError> {
+        if user_code_selector & 3 != 3
+            || user_data_selector & 3 != 3
+            || user_code_selector == user_data_selector
+        {
+            return Err(UserContextError::InvalidSelectors);
+        }
+        if self.start_address < USER_ADDRESS_MIN
+            || self.start_address >= USER_ADDRESS_MAX
+            || !address_space.permits(self.start_address, MemoryAccess::Execute)
+        {
+            return Err(UserContextError::InvalidEntryPoint);
+        }
+        if return_address < USER_ADDRESS_MIN
+            || return_address >= USER_ADDRESS_MAX
+            || !address_space.permits(return_address, MemoryAccess::Execute)
+        {
+            return Err(UserContextError::InvalidReturnAddress);
+        }
+        let stack_end = self.stack_base
+            .checked_add(self.stack_size)
+            .ok_or(UserContextError::AddressOverflow)?;
+        let stack = address_space.region_at(self.stack_base)
+            .ok_or(UserContextError::InvalidStackMapping)?;
+        if stack.kind != MemoryRegionKind::Stack
+            || stack.base != self.stack_base
+            || stack.size != self.stack_size
+            || stack_end != self.stack_top
+            || !stack.protection.contains(MemoryProtection::READ_WRITE)
+            || stack.protection.contains(MemoryProtection::EXECUTE)
+        {
+            return Err(UserContextError::InvalidStackMapping);
+        }
+        let guard_base = self.stack_base
+            .checked_sub(PAGE_SIZE)
+            .ok_or(UserContextError::InvalidStackMapping)?;
+        let guard = address_space.region_at(guard_base)
+            .ok_or(UserContextError::InvalidStackMapping)?;
+        if guard.kind != MemoryRegionKind::Guard
+            || guard.base != guard_base
+            || guard.end() != Some(self.stack_base)
+            || guard.protection != MemoryProtection::NO_ACCESS
+        {
+            return Err(UserContextError::InvalidStackMapping);
+        }
+        if self.stack_top & 0xF != 0 {
+            return Err(UserContextError::InvalidStackAlignment);
+        }
+        let minimum_stack = self.stack_base
+            .checked_add(8 + 32)
+            .ok_or(UserContextError::AddressOverflow)?;
+        if self.stack_size < 40 || self.stack_top < minimum_stack {
+            return Err(UserContextError::StackTooSmall);
+        }
+        let rsp = self.stack_top
+            .checked_sub(8)
+            .ok_or(UserContextError::StackTooSmall)?;
+        if rsp < self.stack_base || rsp & 0xF != 8 {
+            return Err(UserContextError::InvalidStackAlignment);
+        }
+
+        Ok(X64UserContext {
+            rax: 0,
+            rbx: 0,
+            rcx: self.argument,
+            rdx: 0,
+            rsi: 0,
+            rdi: 0,
+            rbp: 0,
+            r8: 0,
+            r9: 0,
+            r10: 0,
+            r11: 0,
+            r12: 0,
+            r13: 0,
+            r14: 0,
+            r15: 0,
+            rip: self.start_address,
+            rsp,
+            rflags: 0x2,
+            cs: user_code_selector,
+            ss: user_data_selector,
+            return_address,
+        })
+    }
+}
+
 /// Metadata for one Raster NT thread.
 ///
 /// The scheduler must later attach an architecture-specific saved context and
@@ -1115,6 +1258,57 @@ mod tests {
                 &address_space,
             ),
             Err(NtStatus::CONFLICTING_ADDRESSES)
+        );
+    }
+
+    #[test]
+    fn builds_windows_x64_initial_thread_context() {
+        let address_space = thread_test_space();
+        let process = ready_test_process(8);
+        let mut threads = ThreadTable::<1>::new();
+        let id = threads.spawn(
+            &process,
+            0x401000,
+            0x1122_3344_5566_7788,
+            0x800000,
+            0x900000,
+            &address_space,
+        ).unwrap();
+        let bootstrap = threads.get(id).unwrap().bootstrap();
+        let context = bootstrap.initial_x64_context(0x1B, 0x23, 0x401800, &address_space).unwrap();
+
+        assert_eq!(context.rip, 0x401000);
+        assert_eq!(context.rcx, 0x1122_3344_5566_7788);
+        assert_eq!(context.rsp, 0x803FF8);
+        assert_eq!(context.rsp & 0xF, 8);
+        assert_eq!(context.return_address, 0x401800);
+        assert_eq!(context.cs, 0x1B);
+        assert_eq!(context.ss, 0x23);
+        assert_eq!(context.rflags, 0x2);
+        assert_eq!(context.rflags & ((1 << 9) | (3 << 12)), 0);
+    }
+
+    #[test]
+    fn rejects_invalid_user_context_selectors_and_return_address() {
+        let address_space = thread_test_space();
+        let process = ready_test_process(10);
+        let mut threads = ThreadTable::<1>::new();
+        let id = threads.spawn(
+            &process, 0x401000, 0, 0x800000, 0x900000, &address_space,
+        ).unwrap();
+        let bootstrap = threads.get(id).unwrap().bootstrap();
+
+        assert_eq!(
+            bootstrap.initial_x64_context(0x18, 0x23, 0x401800, &address_space),
+            Err(UserContextError::InvalidSelectors)
+        );
+        assert_eq!(
+            bootstrap.initial_x64_context(0x1B, 0x23, 0x80, &address_space),
+            Err(UserContextError::InvalidReturnAddress)
+        );
+        assert_eq!(
+            bootstrap.initial_x64_context(0x1B, 0x23, 0x700000, &address_space),
+            Err(UserContextError::InvalidReturnAddress)
         );
     }
 
