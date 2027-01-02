@@ -34,6 +34,7 @@ pub enum FsError {
     InvalidClusterSize, InvalidFat, InvalidVolume, InvalidCluster, BadCluster,
     PrematureEndOfChain, ClusterChainTooLong, NotFound, NotDirectory,
     IsDirectory, BufferTooSmall, InvalidPath, UnsupportedName,
+    ReadOnly, AlreadyExists, DirectoryFull, NoSpace, FileTooLarge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,9 +70,14 @@ pub struct Fat32<'a, D: BlockDevice> {
     fat_start: u64,
     data_start: u64,
     fat_sectors: u32,
+    fat_count: u8,
+    mirror_fats: bool,
+    active_fat: u8,
     sectors_per_cluster: u8,
     cluster_count: u32,
     root_cluster: u32,
+    fs_info_sector: Option<u16>,
+    backup_boot_sector: Option<u16>,
 }
 
 impl<'a, D: BlockDevice> Fat32<'a, D> {
@@ -108,13 +114,32 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
         let total32 = read_u32(&boot, 32)? as u64;
         let volume_sectors = if total16 != 0 { total16 } else { total32 };
         let fat_sectors = read_u32(&boot, 36)?;
+        let ext_flags = read_u16(&boot, 40)?;
         let root_cluster = read_u32(&boot, 44)? & FAT32_MASK;
+        let fs_info_raw = read_u16(&boot, 48)?;
+        let backup_boot_raw = read_u16(&boot, 50)?;
+        let mirror_fats = ext_flags & 0x0080 == 0;
+        let active_fat = if mirror_fats { 0 } else { (ext_flags & 0x000F) as u8 };
 
         if reserved == 0 || !(1..=4).contains(&fat_count)
             || volume_sectors == 0 || volume_sectors > partition_sectors
-            || fat_sectors == 0 || root_cluster < 2 {
+            || fat_sectors == 0 || root_cluster < 2
+            || active_fat >= fat_count {
             return Err(FsError::InvalidVolume);
         }
+
+        let fs_info_sector = if fs_info_raw != 0 && fs_info_raw != u16::MAX
+            && u64::from(fs_info_raw) < reserved {
+            Some(fs_info_raw)
+        } else {
+            None
+        };
+        let backup_boot_sector = if backup_boot_raw != 0 && backup_boot_raw != u16::MAX
+            && u64::from(backup_boot_raw) < reserved {
+            Some(backup_boot_raw)
+        } else {
+            None
+        };
 
         let fat_area = u64::from(fat_count).checked_mul(u64::from(fat_sectors))
             .ok_or(FsError::InvalidVolume)?;
@@ -135,7 +160,9 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
         let fs = Self {
             device, partition_start, partition_sectors, volume_sectors,
             fat_start: reserved, data_start, fat_sectors,
+            fat_count, mirror_fats, active_fat,
             sectors_per_cluster, cluster_count, root_cluster,
+            fs_info_sector, backup_boot_sector,
         };
         fs.validate_cluster(root_cluster)?;
         Ok(fs)
