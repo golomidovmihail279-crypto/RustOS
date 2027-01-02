@@ -198,6 +198,62 @@ impl ArgumentContext<'_> {
     }
 }
 
+/// Errors while splitting the legacy minecraftArguments string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyArgumentError {
+    UnclosedQuote,
+    ControlCharacter,
+}
+
+/// Splits legacy launch metadata into argv entries without invoking a shell.
+/// Quoted spaces remain part of one argument; ordinary path separators survive.
+pub fn tokenize_legacy_game_arguments(
+    input: &str,
+) -> Result<Vec<String>, LegacyArgumentError> {
+    if contains_control(input) {
+        return Err(LegacyArgumentError::ControlCharacter);
+    }
+
+    let mut arguments = Vec::new();
+    let mut current = String::new();
+    let mut characters = input.chars().peekable();
+    let mut quoted = false;
+    let mut token_started = false;
+
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => match characters.peek() {
+                Some(&'"') | Some(&'\\') => {
+                    current.push(characters.next().unwrap_or('\\'));
+                    token_started = true;
+                }
+                _ => {
+                    current.push('\\');
+                    token_started = true;
+                }
+            },
+            '"' => {
+                quoted = !quoted;
+                token_started = true;
+            }
+            whitespace if whitespace.is_whitespace() && !quoted => {
+                if token_started {
+                    arguments.push(core::mem::take(&mut current));
+                    token_started = false;
+                }
+            }
+            other => {
+                current.push(other);
+                token_started = true;
+            }
+        }
+    }
+
+    if quoted { return Err(LegacyArgumentError::UnclosedQuote); }
+    if token_started { arguments.push(current); }
+    Ok(arguments)
+}
+
 fn expand_argument(value: &str, context: &ArgumentContext<'_>) -> Result<String, LaunchError> {
     let mut output = String::new();
     let mut remaining = value;
@@ -408,6 +464,37 @@ mod tests {
             "00000000-0000-0000-0000-000000000000".into(),
             "secret-token".into(),
         ).unwrap()
+    }
+
+    #[test]
+    fn legacy_argument_tokenizer_preserves_quoted_spaces() {
+        let tokens = tokenize_legacy_game_arguments(
+            r#"--username "Player Name" --gameDir "save folder""#,
+        ).unwrap();
+        assert_eq!(tokens, alloc::vec![
+            "--username", "Player Name", "--gameDir", "save folder"
+        ]);
+    }
+
+    #[test]
+    fn legacy_argument_tokenizer_preserves_windows_paths_and_escaped_quotes() {
+        let tokens = tokenize_legacy_game_arguments(
+            r#"--gameDir "C:\Games\Minecraft" --custom "a\"b""#,
+        ).unwrap();
+        assert_eq!(tokens[1], r"C:\Games\Minecraft");
+        assert_eq!(tokens[3], r#"a"b"#);
+    }
+
+    #[test]
+    fn legacy_argument_tokenizer_rejects_unclosed_quotes_and_controls() {
+        assert_eq!(
+            tokenize_legacy_game_arguments(r#"--gameDir "unfinished"#),
+            Err(LegacyArgumentError::UnclosedQuote),
+        );
+        assert_eq!(
+            tokenize_legacy_game_arguments("--username Player\n--version 1.8.9"),
+            Err(LegacyArgumentError::ControlCharacter),
+        );
     }
 
     #[test]
