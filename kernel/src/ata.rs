@@ -1,4 +1,4 @@
-use rustos_fat32_core::{BlockDevice, BlockIoError, DirectoryEntry, Fat32, FsError, SECTOR_SIZE};
+use rustos_fat32_core::{BlockDevice, BlockIoError, DirectoryEntry, Fat32, FileReplaceReport, FsError, SECTOR_SIZE};
 use x86_64::instructions::port::Port;
 
 const PRIMARY_COMMAND_BASE: u16 = 0x1F0;
@@ -367,6 +367,24 @@ pub fn create_fat32_file<D: BlockDevice>(
     let (partition_start, partition_sectors) = find_fat32_volume(device)?;
     let mut filesystem = Fat32::mount(device, partition_start, partition_sectors)?;
     filesystem.create_file(path, input, cluster_scratch)
+}
+
+/// Replaces an existing FAT32 8.3 file using bounded copy-on-write allocation.
+pub fn replace_fat32_file<D: BlockDevice>(
+    device: &mut D,
+    path: &str,
+    input: &[u8],
+    old_cluster_scratch: &mut [u32],
+    new_cluster_scratch: &mut [u32],
+) -> Result<FileReplaceReport, FsError> {
+    let (partition_start, partition_sectors) = find_fat32_volume(device)?;
+    let mut filesystem = Fat32::mount(device, partition_start, partition_sectors)?;
+    filesystem.replace_file(
+        path,
+        input,
+        old_cluster_scratch,
+        new_cluster_scratch,
+    )
 }
 
 /// Compatibility helper retained for the QEMU storage smoke test.

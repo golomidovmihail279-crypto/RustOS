@@ -16,6 +16,7 @@ pub enum Command {
     ReadFile,
     Disks,
     CreateFile,
+    WriteFile,
     Unknown,
 }
 
@@ -142,6 +143,8 @@ impl<const CAPACITY: usize> LineBuffer<CAPACITY> {
             Command::Disks
         } else if equals_ascii_case_insensitive(token, b"create") {
             Command::CreateFile
+        } else if equals_ascii_case_insensitive(token, b"write") {
+            Command::WriteFile
         } else {
             Command::Unknown
         }
@@ -276,6 +279,7 @@ mod tests {
             ("CAT note.txt", Command::ReadFile),
             ("disks", Command::Disks),
             ("create 0 NOTE.TXT text", Command::CreateFile),
+            ("write 0 NOTE.TXT replacement", Command::WriteFile),
         ] {
             line.clear();
             enter(&mut line, text);

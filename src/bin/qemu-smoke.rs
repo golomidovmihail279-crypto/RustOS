@@ -39,6 +39,7 @@ const PREEMPTION_MARKER: &str = "RUSTOS_PREEMPTION_READY";
 const ACPI_MARKER: &str = "RUSTOS_ACPI_READY ";
 const ATA_WRITE_MARKER: &str = "RUSTOS_ATA_WRITE_READY";
 const FAT32_CREATE_MARKER: &str = "RUSTOS_FAT32_CREATE_READY";
+const FAT32_REPLACE_MARKER: &str = "RUSTOS_FAT32_REPLACE_READY";
 const DESKTOP_MARKER: &str = "RUSTOS_DESKTOP_READY";
 const KEY_EVENT_MARKER: &str = "RUSTOS_KEY_EVENT=a";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -356,6 +357,7 @@ fn main() -> ExitCode {
     let mut acpi_ready = false;
     let mut ata_write_ready = false;
     let mut fat32_create_ready = false;
+    let mut fat32_replace_ready = false;
     let mut keyboard_test_sent = false;
     let mut keyboard_event_ready = false;
 
@@ -549,6 +551,10 @@ fn main() -> ExitCode {
                 if line.contains(FAT32_CREATE_MARKER) {
                     fat32_create_ready = line.contains("file_readback=true");
                 }
+                if line.contains(FAT32_REPLACE_MARKER) {
+                    fat32_replace_ready = line.contains("readback=true")
+                        && line.contains("cleanup=true");
+                }
                 if let Some(payload) = line.strip_prefix(ACPI_MARKER) {
                     let fields: Vec<&str> = payload.split_ascii_whitespace().collect();
                     let number = |name: &str| {
@@ -601,7 +607,7 @@ fn main() -> ExitCode {
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
                 }
-                if timer_ready && context_switch_ready && ring3_probe_ready && syscall_gate_ready && ring3_trap_ready && preemption_ready && acpi_ready && ata_write_ready && fat32_create_ready {
+                if timer_ready && context_switch_ready && ring3_probe_ready && syscall_gate_ready && ring3_trap_ready && preemption_ready && acpi_ready && ata_write_ready && fat32_create_ready && fat32_replace_ready {
                     break;
                 }
             }
@@ -670,13 +676,14 @@ fn main() -> ExitCode {
         && acpi_ready
         && ata_write_ready
         && fat32_create_ready
+        && fat32_replace_ready
         && (!cfg!(unix) || (keyboard_test_sent && keyboard_event_ready))
     {
-        println!("RustOS QEMU boot, PS/2 keyboard end-to-end input, ATA PIO primary-channel detection and sentinel-gated ATA sector write/flush/readback, FAT32 file creation/readback and directory listing, ACPI RSDP/root-table/MADT discovery, cooperative round-robin and PIT-preemptive kernel schedulers, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
+        println!("RustOS QEMU boot, PS/2 keyboard end-to-end input, ATA PIO primary-channel detection and sentinel-gated ATA sector write/flush/readback, FAT32 file creation and copy-on-write replacement/readback, ACPI RSDP/root-table/MADT discovery, cooperative round-robin and PIT-preemptive kernel schedulers, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}, ATA devices: {}, FAT32 test read: {}, FAT32 directory listing: {}, cooperative scheduler: {}, PIT pre-emption: {}, ACPI discovery: {}, ATA write: {}, FAT32 create: {}, key injected: {}, key event: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}, ATA devices: {}, FAT32 test read: {}, FAT32 directory listing: {}, cooperative scheduler: {}, PIT pre-emption: {}, ACPI discovery: {}, ATA write: {}, FAT32 create: {}, FAT32 replace: {}, key injected: {}, key event: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -721,6 +728,7 @@ fn main() -> ExitCode {
             acpi_ready,
             ata_write_ready,
             fat32_create_ready,
+            fat32_replace_ready,
             keyboard_test_sent,
             keyboard_event_ready
         );
