@@ -437,14 +437,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     if let Some(mut output) = serial() {
         let _ = writeln!(
             output,
-            "RUSTOS_PREEMPTION_READY ticks={} switches={} completed={} runs={},{} progress={},{}",
+            "RUSTOS_PREEMPTION_READY ticks={} switches={} completed={} runs={},{} progress={},{} stack_checks={}",
             preemption_report.elapsed_ticks,
             preemption_report.task_switches,
             preemption_report.tasks_completed,
             preemption_report.first_task_runs,
             preemption_report.second_task_runs,
             preemption_report.first_task_progress,
-            preemption_report.second_task_progress
+            preemption_report.second_task_progress,
+            preemption_report.stack_checks
         );
     }
 
