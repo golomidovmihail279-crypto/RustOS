@@ -41,6 +41,8 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
 
 
 const STORAGE_SECTOR_COUNT: u32 = 70_000;
+const STORAGE_PARTITION_START: u32 = 2_048;
+const STORAGE_DISK_SECTOR_COUNT: u32 = STORAGE_PARTITION_START + STORAGE_SECTOR_COUNT;
 const STORAGE_FILE_CONTENT: &[u8] = b"RustOS ATA PIO storage test\n";
 
 struct StorageFixture {
@@ -69,8 +71,23 @@ fn create_storage_fixture() -> std::io::Result<StorageFixture> {
         .read(true)
         .write(true)
         .open(&path)?;
-    file.set_len(u64::from(STORAGE_SECTOR_COUNT) * 512)?;
+    file.set_len(u64::from(STORAGE_DISK_SECTOR_COUNT) * 512)?;
 
+    // Present the FAT32 volume as a primary MBR partition starting at LBA 2048.
+    // The disk's LBA 0 is an MBR, not a FAT32 boot sector, so the kernel must
+    // discover and validate the partition before mounting the filesystem.
+    let mut mbr = [0_u8; 512];
+    mbr[446] = 0x00; // Non-bootable data partition.
+    mbr[447..450].copy_from_slice(&[0x00, 0x02, 0x00]);
+    mbr[450] = 0x0C; // FAT32 with LBA addressing.
+    mbr[451..454].copy_from_slice(&[0xFE, 0xFF, 0xFF]);
+    put_u32(&mut mbr, 454, STORAGE_PARTITION_START);
+    put_u32(&mut mbr, 458, STORAGE_SECTOR_COUNT);
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    write_sector(&mut file, 0, &mbr)?;
+
+    let volume_start = u64::from(STORAGE_PARTITION_START);
     let mut boot = [0_u8; 512];
     boot[..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
     boot[3..11].copy_from_slice(b"RUSTOS  ");
@@ -84,7 +101,7 @@ fn create_storage_fixture() -> std::io::Result<StorageFixture> {
     put_u16(&mut boot, 22, 0);
     put_u16(&mut boot, 24, 63);
     put_u16(&mut boot, 26, 255);
-    put_u32(&mut boot, 28, 0);
+    put_u32(&mut boot, 28, STORAGE_PARTITION_START);
     put_u32(&mut boot, 32, STORAGE_SECTOR_COUNT);
     put_u32(&mut boot, 36, 600);
     put_u16(&mut boot, 40, 0);
@@ -99,15 +116,15 @@ fn create_storage_fixture() -> std::io::Result<StorageFixture> {
     boot[82..90].copy_from_slice(b"FAT32   ");
     boot[510] = 0x55;
     boot[511] = 0xAA;
-    write_sector(&mut file, 0, &boot)?;
+    write_sector(&mut file, volume_start, &boot)?;
 
     let mut fat = [0_u8; 512];
     put_u32(&mut fat, 0, 0x0FFF_FFF8);
     put_u32(&mut fat, 4, 0xFFFF_FFFF);
     put_u32(&mut fat, 8, 0x0FFF_FFFF);
     put_u32(&mut fat, 12, 0x0FFF_FFFF);
-    write_sector(&mut file, 32, &fat)?;
-    write_sector(&mut file, 632, &fat)?;
+    write_sector(&mut file, volume_start + 32, &fat)?;
+    write_sector(&mut file, volume_start + 632, &fat)?;
 
     let mut root = [0_u8; 512];
     root[..11].copy_from_slice(b"RUSTOS  TXT");
@@ -115,11 +132,11 @@ fn create_storage_fixture() -> std::io::Result<StorageFixture> {
     put_u16(&mut root, 20, 0);
     put_u16(&mut root, 26, 3);
     put_u32(&mut root, 28, STORAGE_FILE_CONTENT.len() as u32);
-    write_sector(&mut file, 1232, &root)?;
+    write_sector(&mut file, volume_start + 1232, &root)?;
 
     let mut contents = [0_u8; 512];
     contents[..STORAGE_FILE_CONTENT.len()].copy_from_slice(STORAGE_FILE_CONTENT);
-    write_sector(&mut file, 1233, &contents)?;
+    write_sector(&mut file, volume_start + 1233, &contents)?;
     file.sync_all()?;
 
     Ok(StorageFixture { path })
