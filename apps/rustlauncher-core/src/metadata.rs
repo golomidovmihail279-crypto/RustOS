@@ -40,6 +40,10 @@ impl JsonValue {
         match self { Self::Array(values) => Some(values), _ => None }
     }
 
+    pub fn as_object(&self) -> Option<&[(String, JsonValue)]> {
+        match self { Self::Object(entries) => Some(entries), _ => None }
+    }
+
     pub fn get(&self, key: &str) -> Option<&JsonValue> {
         match self {
             Self::Object(entries) => entries.iter()
@@ -647,7 +651,7 @@ pub fn parse_asset_index(input: &str) -> Result<AssetIndexMetadata, AssetIndexEr
     if !matches!(root, JsonValue::Object(_)) { return Err(AssetIndexError::InvalidRoot); }
 
     let objects = root.get("objects")
-        .and_then(JsonValue::as_array)
+        .and_then(JsonValue::as_object)
         .ok_or(AssetIndexError::MissingObjects)?;
     if objects.len() > 1_000_000 { return Err(AssetIndexError::TooManyObjects); }
 
