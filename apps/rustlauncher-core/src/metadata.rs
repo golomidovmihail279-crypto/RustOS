@@ -1068,6 +1068,86 @@ mod version_manifest_tests {    #[test]
     }
 
     #[test]
+    fn parses_and_selects_native_only_libraries_for_linux() {
+        let json = r#"{
+            "id":"1.8.9",
+            "mainClass":"net.minecraft.client.main.Main",
+            "libraries":[{
+                "name":"org.lwjgl.lwjgl:lwjgl-platform:2.9.4",
+                "downloads":{"classifiers":{
+                    "natives-linux-64":{
+                        "path":"org/lwjgl/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar",
+                        "url":"https://libraries.minecraft.net/org/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar",
+                        "sha1":"0123456789abcdef0123456789abcdef01234567",
+                        "size":100
+                    },
+                    "natives-windows-64":{
+                        "path":"org/lwjgl/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-windows.jar",
+                        "url":"https://libraries.minecraft.net/org/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-windows.jar",
+                        "sha1":"0123456789abcdef0123456789abcdef01234567",
+                        "size":101
+                    }
+                }},
+                "natives":{"linux":"natives-linux-${arch}","windows":"natives-windows-${arch}"},
+                "extract":{"exclude":["META-INF/"]},
+                "rules":[{"action":"allow","os":{"name":"linux"}}]
+            }]
+        }"#;
+        let parsed = parse_version_metadata(json).unwrap();
+        assert_eq!(parsed.library_downloads.len(), 1);
+        assert!(parsed.library_downloads[0].artifact.is_none());
+
+        let selected = parsed.native_artifacts_for_platform(&linux_platform()).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].artifact.relative_path.ends_with("natives-linux.jar"));
+        assert_eq!(selected[0].excludes, alloc::vec!["META-INF/"]);
+
+        let plan = parsed.download_plan_for_platform(
+            &linux_platform(),
+            &["libraries.minecraft.net"],
+        ).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0], selected[0].artifact);
+    }
+
+    #[test]
+    fn rejects_native_classifier_for_unknown_architecture() {
+        let json = r#"{
+            "id":"1.8.9",
+            "mainClass":"Main",
+            "libraries":[{
+                "downloads":{"classifiers":{
+                    "natives-linux-64":{"path":"native.jar","url":"https://libraries.minecraft.net/native.jar","sha1":"0123456789abcdef0123456789abcdef01234567","size":1}
+                }},
+                "natives":{"linux":"natives-linux-${arch}"}
+            }]
+        }"#;
+        let parsed = parse_version_metadata(json).unwrap();
+        let mut platform = linux_platform();
+        platform.architecture = "mips64";
+        assert_eq!(
+            parsed.native_artifacts_for_platform(&platform),
+            Err(RuleEvaluationError::UnknownNativeArchitecture),
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_native_extraction_exclusions() {
+        let json = r#"{
+            "id":"1.8.9",
+            "mainClass":"Main",
+            "libraries":[{
+                "downloads":{"classifiers":{
+                    "natives-linux-64":{"path":"native.jar","url":"https://libraries.minecraft.net/native.jar","sha1":"0123456789abcdef0123456789abcdef01234567","size":1}
+                }},
+                "natives":{"linux":"natives-linux-64"},
+                "extract":{"exclude":["../../outside"]}
+            }]
+        }"#;
+        assert_eq!(parse_version_metadata(json), Err(MetadataError::InvalidField));
+    }
+
+    #[test]
     fn preserves_conditional_argument_objects_for_platform_rule_evaluation() {
         let json = r#"{
             "id":"1.20.1",
