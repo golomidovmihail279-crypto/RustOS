@@ -76,6 +76,9 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Initial interactive fixed-capacity diagnostic shell with bounded LS/CAT access to read-only FAT32
 - [x] Initial read-only PCI device discovery and hardware ID report
 - [x] PCI display-controller inventory with vendor/device IDs and QEMU smoke coverage
+- [x] Read-only ACPI RSDP and RSDT/XSDT discovery with length/checksum validation for SDTs
+- [x] Validate MADT record bounds and report LAPIC/I/O-APIC topology plus FADT presence in QEMU; leave APIC activation and power registers untouched
+- [ ] Add guarded I/O APIC routing, local APIC timer, and interrupt-controller mode switching after physical-hardware validation
 
 ## Milestone 2 — Core operating-system services
 
