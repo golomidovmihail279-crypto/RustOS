@@ -447,79 +447,21 @@ fn version_pattern_matches(pattern: &str, version: &str) -> Result<bool, RuleEva
             prefix.push(chars.next().ok_or(RuleEvaluationError::UnsupportedVersionPattern)?);
             continue;
         }
-        if matches!(ch, '.' | '*' | '+' | '?' | '[' | ']' | '(' | ')' | '{' | '}' | '|' | '
-    let root = parse_json(input).map_err(MetadataError::InvalidJson)?;
-    if !matches!(root, JsonValue::Object(_)) { return Err(MetadataError::InvalidField); }
-
-    let id = required_string(&root, "id")?.to_string();
-    let main_class = required_string(&root, "mainClass")?.to_string();
-
-    let java_major_version = root.get("javaVersion")
-        .map(|value| {
-            let major = value.get("majorVersion")
-                .and_then(JsonValue::as_u64)
-                .ok_or(MetadataError::InvalidField)?;
-            u16::try_from(major).map_err(|_| MetadataError::InvalidField)
-        }).transpose()?;
-
-    let asset_index_id = root.get("assetIndex")
-        .map(|value| required_string(value, "id").map(ToString::to_string))
-        .transpose()?;
-    let asset_index_download = if let Some(asset_id) = asset_index_id.as_ref() {
-        let path = format!("assets/indexes/{asset_id}.json");
-        optional_download(root.get("assetIndex"), path)?
-    } else {
-        None
-    };
-
-    let version_path = format!("versions/{id}/{id}.jar");
-    let client_download = optional_download(
-        root.get("downloads").and_then(|downloads| downloads.get("client")),
-        version_path,
-    )?;
-
-    let mut library_downloads = Vec::new();
-    if let Some(libraries) = root.get("libraries") {
-        let libraries = libraries.as_array().ok_or(MetadataError::InvalidField)?;
-        for library in libraries {
-            if let Some(artifact) = library.get("downloads").and_then(|downloads| downloads.get("artifact")) {
-                if library_downloads.len() >= 100_000 { return Err(MetadataError::TooManyLibraries); }
-                let path = required_string(artifact, "path")?.to_string();
-                let parsed = optional_download(Some(artifact), path)?.ok_or(MetadataError::InvalidField)?;
-                let rules = library.get("rules").map(|value| {
-                    value.as_array().map(|items| items.to_vec()).ok_or(MetadataError::InvalidField)
-                }).transpose()?;
-                library_downloads.push(LibraryMetadata { artifact: parsed, rules });
-            }
+        if matches!(ch, '.' | '*' | '+' | '?' | '[' | ']' | '(' | ')' | '{' | '}' | '|' | '$' | '^') {
+            tail.push(ch);
+            tail.extend(chars);
+            break;
         }
+        prefix.push(ch);
     }
 
-    let arguments = root.get("arguments");
-    let jvm_arguments = argument_entries(arguments.and_then(|value| value.get("jvm")))?;
-    let modern_game_arguments = arguments.and_then(|value| value.get("game"));
-    let game_arguments = argument_entries(modern_game_arguments)?;
-
-    let legacy_game_arguments = if modern_game_arguments.is_none() {
-        root.get("minecraftArguments").and_then(JsonValue::as_str)
-            .map(tokenize_legacy_game_arguments)
-            .transpose()
-            .map_err(MetadataError::InvalidLegacyArguments)?
-    } else {
-        None
-    };
-
-    Ok(MinecraftVersionMetadata {
-        id,
-        main_class,
-        java_major_version,
-        asset_index_id,
-        asset_index_download,
-        client_download,
-        library_downloads,
-        jvm_arguments,
-        game_arguments,
-        legacy_game_arguments,
-    })
+    match tail.as_str() {
+        "" if anchored => Ok(version.starts_with(&prefix)),
+        "" => Ok(version.contains(&prefix)),
+        "$" if anchored => Ok(version == prefix),
+        ".*" | ".*$" if anchored => Ok(version.starts_with(&prefix)),
+        _ => Err(RuleEvaluationError::UnsupportedVersionPattern),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
