@@ -1141,7 +1141,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                             ShellCommand::Help => {
                                 let _ = writeln!(
                                     output,
-                                    "COMMANDS: HELP INFO CPU MEMORY DEVICES GPU DISKS LS [PATH] CAT FILE CREATE DISK FILE [TEXT] CLEAR VERSION"
+                                    "COMMANDS: HELP INFO CPU MEMORY DEVICES GPU DISKS LS [PATH] CAT FILE CREATE DISK FILE [TEXT] WRITE DISK FILE [TEXT] CLEAR VERSION"
                                 );
                             }
                             ShellCommand::Info => {
@@ -1309,6 +1309,95 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                                                         let _ = writeln!(
                                                             output,
                                                             "CREATE never replaces an existing file."
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Some(_) => {
+                                            let _ = writeln!(
+                                                output,
+                                                "Disk {index} is read-only or lacks FLUSH CACHE support."
+                                            );
+                                        }
+                                        None => {
+                                            let _ = writeln!(output, "Disk {index} was not detected.");
+                                        }
+                                    },
+                                    Err(_) => {
+                                        let _ = writeln!(output, "Disk number must be 0 or 1.");
+                                    }
+                                }
+                            }
+                            ShellCommand::WriteFile => {
+                                let arguments = shell_line.argument().unwrap_or("");
+                                let (disk_text, rest) = match take_ascii_token(arguments) {
+                                    Some(parts) => parts,
+                                    None => {
+                                        let _ = writeln!(
+                                            output,
+                                            "Usage: WRITE DISK FILE.TXT TEXT"
+                                        );
+                                        let _ = write!(output, "> ");
+                                        shell_line.clear();
+                                        continue;
+                                    }
+                                };
+                                let (path, contents) = match take_ascii_token(rest) {
+                                    Some(parts) if !parts.1.is_empty() => parts,
+                                    _ => {
+                                        let _ = writeln!(
+                                            output,
+                                            "Usage: WRITE DISK FILE.TXT TEXT"
+                                        );
+                                        let _ = write!(output, "> ");
+                                        shell_line.clear();
+                                        continue;
+                                    }
+                                };
+
+                                match disk_text.parse::<usize>() {
+                                    Ok(index) => match ata_disks.get_mut(index).and_then(Option::as_mut) {
+                                        Some(disk) if disk.write_supported() => {
+                                            let mut old_cluster_scratch = [0_u32; 8];
+                                            let mut new_cluster_scratch = [0_u32; 8];
+                                            match ata::replace_fat32_file(
+                                                disk,
+                                                path,
+                                                contents.as_bytes(),
+                                                &mut old_cluster_scratch,
+                                                &mut new_cluster_scratch,
+                                            ) {
+                                                Ok(report) => {
+                                                    let _ = writeln!(
+                                                        output,
+                                                        "Updated {} ({} bytes, {} old clusters reclaimed).",
+                                                        path,
+                                                        report.entry.size,
+                                                        report.reclaimed_clusters
+                                                    );
+                                                    if !report.cleanup_complete {
+                                                        let _ = writeln!(
+                                                            output,
+                                                            "WARNING: new file is valid, but old clusters could not all be reclaimed."
+                                                        );
+                                                    }
+                                                }
+                                                Err(error) => {
+                                                    let _ = writeln!(
+                                                        output,
+                                                        "Write failed: {:?}",
+                                                        error
+                                                    );
+                                                    if error == FsError::NotFound {
+                                                        let _ = writeln!(
+                                                            output,
+                                                            "WRITE only replaces an existing file; use CREATE for a new file."
+                                                        );
+                                                    } else if error == FsError::BufferTooSmall {
+                                                        let _ = writeln!(
+                                                            output,
+                                                            "File chain exceeds the shell's eight-cluster safety limit."
                                                         );
                                                     }
                                                 }
