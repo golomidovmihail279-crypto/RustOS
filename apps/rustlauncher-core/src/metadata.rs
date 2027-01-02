@@ -5,7 +5,7 @@
 
 extern crate alloc;
 
-use alloc::{format, string::{String, ToString}, vec::Vec};
+use alloc::{collections::BTreeSet, format, string::{String, ToString}, vec::Vec};
 
 use crate::{tokenize_legacy_game_arguments, DownloadArtifact, LegacyArgumentError};
 
@@ -119,13 +119,14 @@ impl<'a> Parser<'a> {
         self.expect(b'{')?;
         self.whitespace();
         let mut entries: Vec<(String, JsonValue)> = Vec::new();
+        let mut keys = BTreeSet::new();
         if self.consume(b'}') { return Ok(JsonValue::Object(entries)); }
 
         loop {
             self.whitespace();
             if self.peek() != Some(b'"') { return Err(JsonError::UnexpectedToken); }
             let key = self.string()?;
-            if entries.iter().any(|(existing, _)| existing == &key) {
+            if !keys.insert(key.clone()) {
                 return Err(JsonError::DuplicateKey);
             }
             self.whitespace();
@@ -695,15 +696,15 @@ fn rule_matches(
         }
         if let Some(name) = os.get("name") {
             let name = name.as_str().ok_or(RuleEvaluationError::InvalidRule)?;
-            matches &= name == platform.os.name();
+            matches = matches && name == platform.os.name();
         }
         if let Some(architecture) = os.get("arch") {
             let architecture = architecture.as_str().ok_or(RuleEvaluationError::InvalidRule)?;
-            matches &= architecture == platform.architecture;
+            if matches { matches = architecture == platform.architecture; }
         }
         if let Some(version) = os.get("version") {
             let version = version.as_str().ok_or(RuleEvaluationError::InvalidRule)?;
-            matches &= version_pattern_matches(version, platform.os_version)?;
+            if matches { matches = version_pattern_matches(version, platform.os_version)?; }
         }
     }
 
@@ -716,9 +717,11 @@ fn rule_matches(
                 JsonValue::Bool(value) => *value,
                 _ => return Err(RuleEvaluationError::InvalidRule),
             };
-            let actual = platform.features.value(name)
-                .ok_or(RuleEvaluationError::UnknownFeature)?;
-            matches &= actual == expected;
+            if matches {
+                let actual = platform.features.value(name)
+                    .ok_or(RuleEvaluationError::UnknownFeature)?;
+                matches = actual == expected;
+            }
         }
     }
 
