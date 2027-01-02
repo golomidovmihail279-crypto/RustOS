@@ -366,6 +366,415 @@ fn argument_entries(value: Option<&JsonValue>) -> Result<Vec<JsonValue>, Metadat
     Ok(entries.to_vec())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaunchFeatures {
+    pub is_demo_user: bool,
+    pub has_custom_resolution: bool,
+    pub has_quick_plays_support: bool,
+    pub is_quick_play_singleplayer: bool,
+    pub is_quick_play_multiplayer: bool,
+    pub is_quick_play_realms: bool,
+}
+
+impl LaunchFeatures {
+    fn value(self, name: &str) -> Option<bool> {
+        match name {
+            "is_demo_user" => Some(self.is_demo_user),
+            "has_custom_resolution" => Some(self.has_custom_resolution),
+            "has_quick_plays_support" => Some(self.has_quick_plays_support),
+            "is_quick_play_singleplayer" => Some(self.is_quick_play_singleplayer),
+            "is_quick_play_multiplayer" => Some(self.is_quick_play_multiplayer),
+            "is_quick_play_realms" => Some(self.is_quick_play_realms),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformOs {
+    Windows,
+    Linux,
+    MacOs,
+}
+
+impl PlatformOs {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::MacOs => "osx",
+        }
+    }
+}
+
+/// Runtime facts used to evaluate Mojang's OS and feature rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlatformContext<'a> {
+    pub os: PlatformOs,
+    pub architecture: &'a str,
+    pub os_version: &'a str,
+    pub features: LaunchFeatures,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleEvaluationError {
+    InvalidRule,
+    InvalidRules,
+    UnknownAction,
+    UnknownFeature,
+    UnsupportedVersionPattern,
+    InvalidArgumentValue,
+    RegexComplexityLimit,
+}
+
+fn version_pattern_matches(pattern: &str, version: &str) -> Result<bool, RuleEvaluationError> {
+    let anchored = pattern.starts_with('^');
+    let body = if anchored { &pattern[1..] } else { pattern };
+    let mut prefix = String::new();
+    let mut chars = body.chars().peekable();
+    let mut tail = String::new();
+
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            prefix.push(chars.next().ok_or(RuleEvaluationError::UnsupportedVersionPattern)?);
+            continue;
+        }
+        if matches!(ch, '.' | '*' | '+' | '?' | '[' | ']' | '(' | ')' | '{' | '}' | '|' | '
+    let root = parse_json(input).map_err(MetadataError::InvalidJson)?;
+    if !matches!(root, JsonValue::Object(_)) { return Err(MetadataError::InvalidField); }
+
+    let id = required_string(&root, "id")?.to_string();
+    let main_class = required_string(&root, "mainClass")?.to_string();
+
+    let java_major_version = root.get("javaVersion")
+        .map(|value| {
+            let major = value.get("majorVersion")
+                .and_then(JsonValue::as_u64)
+                .ok_or(MetadataError::InvalidField)?;
+            u16::try_from(major).map_err(|_| MetadataError::InvalidField)
+        }).transpose()?;
+
+    let asset_index_id = root.get("assetIndex")
+        .map(|value| required_string(value, "id").map(ToString::to_string))
+        .transpose()?;
+    let asset_index_download = if let Some(asset_id) = asset_index_id.as_ref() {
+        let path = format!("assets/indexes/{asset_id}.json");
+        optional_download(root.get("assetIndex"), path)?
+    } else {
+        None
+    };
+
+    let version_path = format!("versions/{id}/{id}.jar");
+    let client_download = optional_download(
+        root.get("downloads").and_then(|downloads| downloads.get("client")),
+        version_path,
+    )?;
+
+    let mut library_downloads = Vec::new();
+    if let Some(libraries) = root.get("libraries") {
+        let libraries = libraries.as_array().ok_or(MetadataError::InvalidField)?;
+        for library in libraries {
+            if let Some(artifact) = library.get("downloads").and_then(|downloads| downloads.get("artifact")) {
+                if library_downloads.len() >= 100_000 { return Err(MetadataError::TooManyLibraries); }
+                let path = required_string(artifact, "path")?.to_string();
+                let parsed = optional_download(Some(artifact), path)?.ok_or(MetadataError::InvalidField)?;
+                library_downloads.push(parsed);
+            }
+        }
+    }
+
+    let arguments = root.get("arguments");
+    let jvm_arguments = argument_entries(arguments.and_then(|value| value.get("jvm")))?;
+    let modern_game_arguments = arguments.and_then(|value| value.get("game"));
+    let game_arguments = argument_entries(modern_game_arguments)?;
+
+    let legacy_game_arguments = if modern_game_arguments.is_none() {
+        root.get("minecraftArguments").and_then(JsonValue::as_str)
+            .map(tokenize_legacy_game_arguments)
+            .transpose()
+            .map_err(MetadataError::InvalidLegacyArguments)?
+    } else {
+        None
+    };
+
+    Ok(MinecraftVersionMetadata {
+        id,
+        main_class,
+        java_major_version,
+        asset_index_id,
+        asset_index_download,
+        client_download,
+        library_downloads,
+        jvm_arguments,
+        game_arguments,
+        legacy_game_arguments,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHA1: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn parses_json_strings_surrogates_numbers_and_nested_containers() {
+        let value = parse_json(r#"{"name":"\uD83D\uDE80","n":25,"nested":[true,null,{"x":"ok"}]}"#).unwrap();
+        assert_eq!(value.get("name").and_then(JsonValue::as_str), Some("🚀"));
+        assert_eq!(value.get("n").and_then(JsonValue::as_u64), Some(25));
+        assert!(matches!(value.get("nested").and_then(JsonValue::as_array), Some(items) if items.len() == 3));
+    }
+
+    #[test]
+    fn rejects_invalid_json_and_duplicate_object_keys() {
+        assert_eq!(parse_json(r#"{"key":1,"key":2}"#), Err(JsonError::DuplicateKey));
+        assert_eq!(parse_json(r#"{"x":01}"#), Err(JsonError::InvalidNumber));
+        assert_eq!(parse_json(r#"{"x":"unterminated}"#), Err(JsonError::UnexpectedEnd));
+        assert_eq!(parse_json(r#"{"x":"\uD800"}"#), Err(JsonError::InvalidUnicode));
+    }
+
+    #[test]
+    fn parses_sha1_hex_into_fixed_length_digest() {
+        let digest = parse_sha1(SHA1).unwrap();
+        assert_eq!(digest[0], 0x01);
+        assert_eq!(digest[1], 0x23);
+        assert_eq!(digest[19], 0x67);
+        assert_eq!(parse_sha1("not-a-hash"), Err(MetadataError::InvalidSha1));
+    }
+
+    #[test]
+    fn parses_a_modern_version_manifest_and_download_targets() {
+        let json = alloc::format!(r#"{{
+            "id":"26.1",
+            "mainClass":"net.minecraft.client.main.Main",
+            "javaVersion":{{"majorVersion":25}},
+            "assetIndex":{{"id":"17","url":"https://resources.download.minecraft.net/index.json","sha1":"{SHA1}","size":50}},
+            "downloads":{{"client":{{"url":"https://piston-data.mojang.com/client.jar","sha1":"{SHA1}","size":1000}}}},
+            "arguments":{{
+                "jvm":["-XstartOnFirstThread"],
+                "game":["--username","\${auth_player_name}",{{"rules":[],"value":"--demo"}}]
+            }},
+            "libraries":[{{"downloads":{{"artifact":{{"path":"org/example/a.jar","url":"https://libraries.minecraft.net/a.jar","sha1":"{SHA1}","size":500}}}}}}]
+        }}"#);
+        let parsed = parse_version_metadata(&json).unwrap();
+        assert_eq!(parsed.id, "26.1");
+        assert_eq!(parsed.java_major_version, Some(25));
+        assert_eq!(parsed.asset_index_id.as_deref(), Some("17"));
+        assert_eq!(parsed.client_download.as_ref().unwrap().relative_path, "versions/26.1/26.1.jar");
+        assert_eq!(parsed.library_downloads.len(), 1);
+        assert_eq!(parsed.jvm_arguments.len(), 1);
+        assert_eq!(parsed.game_arguments.len(), 3);
+    }
+
+    #[test]
+    fn parses_legacy_minecraft_arguments() {
+        let json = r#"{
+            "id":"1.8.9",
+            "mainClass":"net.minecraft.client.main.Main",
+            "minecraftArguments":"--username Player --gameDir \"save folder\"",
+            "downloads":{"client":{"url":"https://launcher.mojang.com/client.jar","sha1":"0123456789abcdef0123456789abcdef01234567","size":9}}
+        }"#;
+        let parsed = parse_version_metadata(json).unwrap();
+        assert_eq!(parsed.legacy_game_arguments.unwrap(),
+            alloc::vec!["--username", "Player", "--gameDir", "save folder"]);
+    }
+
+    #[test]
+    fn rejects_non_object_or_missing_required_fields() {
+        assert_eq!(parse_version_metadata("[]"), Err(MetadataError::InvalidField));
+        assert_eq!(
+            parse_version_metadata(r#"{"id":"x"}"#),
+            Err(MetadataError::MissingField),
+        );
+    }
+
+    fn linux_platform() -> PlatformContext<'static> {
+        PlatformContext {
+            os: PlatformOs::Linux,
+            architecture: "x86_64",
+            os_version: "6.8.0",
+            features: LaunchFeatures::default(),
+        }
+    }
+
+    #[test]
+    fn evaluates_ordered_os_rules_and_string_values() {
+        let json = r#"[
+            {"rules":[{"action":"allow","os":{"name":"windows"}}],"value":"--win"},
+            {"rules":[{"action":"allow","os":{"name":"linux"}}],"value":["--linux","enabled"]},
+            {"rules":[{"action":"allow"} ,{"action":"disallow","os":{"name":"linux","arch":"arm64"}}],"value":"--blocked"}
+        ]"#;
+        let entries = parse_json(json).unwrap();
+        let values = evaluate_argument_entries(entries.as_array().unwrap(), &linux_platform()).unwrap();
+        assert_eq!(values, alloc::vec!["--linux", "enabled"]);
+    }
+
+    #[test]
+    fn applies_feature_flags_and_last_matching_rule_wins() {
+        let json = r#"[
+            {"rules":[{"action":"allow","features":{"is_demo_user":true}}],"value":"--demo"},
+            {"rules":[{"action":"allow","os":{"name":"linux"}},{"action":"disallow","features":{"has_custom_resolution":true}}],"value":"--resolution"}
+        ]"#;
+        let entries = parse_json(json).unwrap();
+        let mut platform = linux_platform();
+        platform.features.is_demo_user = true;
+        platform.features.has_custom_resolution = true;
+        let values = evaluate_argument_entries(entries.as_array().unwrap(), &platform).unwrap();
+        assert_eq!(values, alloc::vec!["--demo"]);
+    }
+
+    #[test]
+    fn matches_common_anchored_os_version_patterns() {
+        assert!(version_pattern_matches(r"^10\.", "10.0.19045").unwrap());
+        assert!(version_pattern_matches(r"^10\..*$", "10.0.19045").unwrap());
+        assert!(!version_pattern_matches(r"^10\.", "11.0").unwrap());
+        assert!(version_pattern_matches(r"^6\.8$", "6.8").unwrap());
+    }
+
+    #[test]
+    fn rejects_unknown_features_and_unsupported_regex_constructs() {
+        let json = r#"[{"rules":[{"action":"allow","features":{"future_flag":true}}],"value":"--future"}]"#;
+        let entries = parse_json(json).unwrap();
+        assert_eq!(
+            evaluate_argument_entries(entries.as_array().unwrap(), &linux_platform()),
+            Err(RuleEvaluationError::UnknownFeature),
+        );
+        assert_eq!(
+            version_pattern_matches(r"^(10|11)\.", "10.0"),
+            Err(RuleEvaluationError::UnsupportedVersionPattern),
+        );
+    }
+
+    #[test]
+    fn preserves_conditional_argument_objects_for_platform_rule_evaluation() {
+        let json = r#"{
+            "id":"1.20.1",
+            "mainClass":"Main",
+            "arguments":{"game":[{"rules":[{"action":"allow","os":{"name":"linux"}}],"value":["--demo"]}]}
+        }"#;
+        let parsed = parse_version_metadata(json).unwrap();
+        assert!(matches!(parsed.game_arguments.first(), Some(JsonValue::Object(_))));
+    }
+}
+ | '^') {
+            tail.push(ch);
+            tail.extend(chars);
+            break;
+        }
+        prefix.push(ch);
+    }
+
+    match tail.as_str() {
+        "" if anchored => Ok(version.starts_with(&prefix)),
+        "" => Ok(version.contains(&prefix)),
+        "$" if anchored => Ok(version == prefix),
+        ".*" | ".*$" if anchored => Ok(version.starts_with(&prefix)),
+        _ => Err(RuleEvaluationError::UnsupportedVersionPattern),
+    }
+}
+
+fn rule_matches(
+    rule: &JsonValue,
+    platform: &PlatformContext<'_>,
+) -> Result<(bool, bool), RuleEvaluationError> {
+    if !matches!(rule, JsonValue::Object(_)) {
+        return Err(RuleEvaluationError::InvalidRule);
+    }
+    let action = rule.get("action").and_then(JsonValue::as_str)
+        .ok_or(RuleEvaluationError::InvalidRule)?;
+    let allow = match action {
+        "allow" => true,
+        "disallow" => false,
+        _ => return Err(RuleEvaluationError::UnknownAction),
+    };
+
+    let mut matches = true;
+    if let Some(os) = rule.get("os") {
+        if !matches!(os, JsonValue::Object(_)) {
+            return Err(RuleEvaluationError::InvalidRule);
+        }
+        if let Some(name) = os.get("name") {
+            let name = name.as_str().ok_or(RuleEvaluationError::InvalidRule)?;
+            matches &= name == platform.os.name();
+        }
+        if let Some(architecture) = os.get("arch") {
+            let architecture = architecture.as_str().ok_or(RuleEvaluationError::InvalidRule)?;
+            matches &= architecture == platform.architecture;
+        }
+        if let Some(version) = os.get("version") {
+            let version = version.as_str().ok_or(RuleEvaluationError::InvalidRule)?;
+            matches &= version_pattern_matches(version, platform.os_version)?;
+        }
+    }
+
+    if let Some(features) = rule.get("features") {
+        let JsonValue::Object(features) = features else {
+            return Err(RuleEvaluationError::InvalidRule);
+        };
+        for (name, expected) in features {
+            let expected = match expected {
+                JsonValue::Bool(value) => *value,
+                _ => return Err(RuleEvaluationError::InvalidRule),
+            };
+            let actual = platform.features.value(name)
+                .ok_or(RuleEvaluationError::UnknownFeature)?;
+            matches &= actual == expected;
+        }
+    }
+
+    Ok((matches, allow))
+}
+
+fn conditional_entry_allowed(
+    entry: &JsonValue,
+    platform: &PlatformContext<'_>,
+) -> Result<bool, RuleEvaluationError> {
+    let JsonValue::Object(_) = entry else {
+        return Err(RuleEvaluationError::InvalidRule);
+    };
+    let Some(rules) = entry.get("rules") else { return Ok(true); };
+    let rules = rules.as_array().ok_or(RuleEvaluationError::InvalidRules)?;
+    let mut allowed = false;
+    for rule in rules {
+        let (matches, allow) = rule_matches(rule, platform)?;
+        if matches { allowed = allow; }
+    }
+    Ok(allowed)
+}
+
+/// Expands modern JVM/game argument entries using Minecraft's ordered rule
+/// semantics. The last matching rule determines allow/disallow. Unknown
+/// features or unsupported version-regex constructs fail closed.
+pub fn evaluate_argument_entries(
+    entries: &[JsonValue],
+    platform: &PlatformContext<'_>,
+) -> Result<Vec<String>, RuleEvaluationError> {
+    let mut output = Vec::new();
+    for entry in entries {
+        match entry {
+            JsonValue::String(value) => output.push(value.clone()),
+            JsonValue::Object(_) => {
+                if !conditional_entry_allowed(entry, platform)? { continue; }
+                let value = entry.get("value").ok_or(RuleEvaluationError::InvalidArgumentValue)?;
+                match value {
+                    JsonValue::String(value) => output.push(value.clone()),
+                    JsonValue::Array(values) => {
+                        for value in values {
+                            let JsonValue::String(value) = value else {
+                                return Err(RuleEvaluationError::InvalidArgumentValue);
+                            };
+                            output.push(value.clone());
+                        }
+                    }
+                    _ => return Err(RuleEvaluationError::InvalidArgumentValue),
+                }
+            }
+            _ => return Err(RuleEvaluationError::InvalidArgumentValue),
+        }
+    }
+    Ok(output)
+}
+
 pub fn parse_version_metadata(input: &str) -> Result<MinecraftVersionMetadata, MetadataError> {
     let root = parse_json(input).map_err(MetadataError::InvalidJson)?;
     if !matches!(root, JsonValue::Object(_)) { return Err(MetadataError::InvalidField); }
