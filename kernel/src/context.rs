@@ -1,5 +1,6 @@
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use rustos_task_core::Scheduler;
 
 use crate::vm::KernelStack;
 
@@ -86,6 +87,7 @@ pub enum ContextError {
     ContextSwitchProbeFailed(u64),
     StackCanaryDamaged,
     StackGuardMapped,
+    SchedulerFailed,
 }
 
 /// Saves the current callee-saved registers/RSP and restores another context.
@@ -152,6 +154,33 @@ static MAIN_CONTEXT: AtomicPtr<Context> = AtomicPtr::new(ptr::null_mut());
 static WORKER_CONTEXT: AtomicPtr<Context> = AtomicPtr::new(ptr::null_mut());
 static WORKER_STAGE: AtomicU64 = AtomicU64::new(0);
 
+const COOPERATIVE_TASKS: usize = 2;
+const COOPERATIVE_TASK_STEPS: u64 = 3;
+
+static SCHEDULER_MAIN_CONTEXT: AtomicPtr<Context> = AtomicPtr::new(ptr::null_mut());
+static SCHEDULER_TASK_CONTEXTS: [AtomicPtr<Context>; COOPERATIVE_TASKS] = [
+    AtomicPtr::new(ptr::null_mut()),
+    AtomicPtr::new(ptr::null_mut()),
+];
+static SCHEDULER_TASK_STEPS: [AtomicU64; COOPERATIVE_TASKS] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static SCHEDULER_TASK_DONE: [AtomicBool; COOPERATIVE_TASKS] = [
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SchedulerReport {
+    pub dispatches: u64,
+    pub tasks_completed: u64,
+    pub first_task_runs: u64,
+    pub second_task_runs: u64,
+    pub first_task_steps: u64,
+    pub second_task_steps: u64,
+}
+
 /// Runs a three-yield QEMU probe on an independently allocated guarded stack.
 ///
 /// This exercises actual RSP switching and callee-saved register restoration
@@ -215,6 +244,177 @@ pub fn run_smoke(stack: &KernelStack, physical_memory_offset: u64) -> Result<u64
     }
 
     Ok(third)
+}
+
+/// Runs two real kernel execution contexts under the fixed-capacity round-robin policy.
+///
+/// Each worker executes three bounded steps and cooperatively yields to the
+/// scheduler after every step. The scheduler saves/restores RSP through the
+/// architecture context-switch primitive, updates task states, and reaps each
+/// completed task. This is a cooperative kernel scheduler probe, not preemption.
+pub fn run_cooperative_scheduler(
+    first_stack: &KernelStack,
+    second_stack: &KernelStack,
+    physical_memory_offset: u64,
+) -> Result<SchedulerReport, ContextError> {
+    let stacks = [first_stack, second_stack];
+    for stack in stacks {
+        if !stack.canary_intact() {
+            return Err(ContextError::StackCanaryDamaged);
+        }
+        if !stack.guards_unmapped(physical_memory_offset) {
+            return Err(ContextError::StackGuardMapped);
+        }
+    }
+
+    let mut scheduler = Scheduler::<COOPERATIVE_TASKS>::new();
+    let first_id = scheduler
+        .spawn()
+        .map_err(|_| ContextError::SchedulerFailed)?;
+    let second_id = scheduler
+        .spawn()
+        .map_err(|_| ContextError::SchedulerFailed)?;
+
+    let mut main = Context::empty();
+    // SAFETY: both stack mappings are live, supervisor-writable regions owned
+    // by the VM manager and remain allocated for the entire probe.
+    let mut workers = unsafe {
+        [
+            Context::on_stack(
+                first_stack.base(),
+                first_stack.top(),
+                cooperative_worker_zero,
+                context_return_trap,
+            )?,
+            Context::on_stack(
+                second_stack.base(),
+                second_stack.top(),
+                cooperative_worker_one,
+                context_return_trap,
+            )?,
+        ]
+    };
+
+    let main_pointer = ptr::addr_of_mut!(main);
+    let worker_pointers = workers.as_mut_ptr();
+    SCHEDULER_MAIN_CONTEXT.store(main_pointer, Ordering::Release);
+    for index in 0..COOPERATIVE_TASKS {
+        // SAFETY: worker_pointers addresses the two live elements in workers.
+        let pointer = unsafe { worker_pointers.add(index) };
+        SCHEDULER_TASK_CONTEXTS[index].store(pointer, Ordering::Release);
+        SCHEDULER_TASK_STEPS[index].store(0, Ordering::Release);
+        SCHEDULER_TASK_DONE[index].store(false, Ordering::Release);
+    }
+
+    let run_result = (|| {
+        let mut dispatches = 0_u64;
+        let mut tasks_completed = 0_u64;
+
+        while let Some(task_id) = scheduler.schedule_next() {
+            let index = if task_id == first_id {
+                0
+            } else if task_id == second_id {
+                1
+            } else {
+                return Err(ContextError::SchedulerFailed);
+            };
+
+            let worker = SCHEDULER_TASK_CONTEXTS[index].load(Ordering::Acquire);
+            if worker.is_null() {
+                return Err(ContextError::ContextNotInitialized);
+            }
+
+            // SAFETY: main and worker contexts are distinct live objects. The
+            // worker stack is owned by the caller and remains mapped.
+            unsafe { switch_raw(main_pointer, worker)? };
+            dispatches = dispatches.saturating_add(1);
+
+            if !stacks[index].canary_intact() {
+                return Err(ContextError::StackCanaryDamaged);
+            }
+            if !stacks[index].guards_unmapped(physical_memory_offset) {
+                return Err(ContextError::StackGuardMapped);
+            }
+
+            if SCHEDULER_TASK_DONE[index].load(Ordering::Acquire) {
+                scheduler
+                    .exit_current()
+                    .map_err(|_| ContextError::SchedulerFailed)?;
+                tasks_completed = tasks_completed.saturating_add(1);
+            }
+        }
+
+        let first = scheduler
+            .snapshot(first_id)
+            .map_err(|_| ContextError::SchedulerFailed)?;
+        let second = scheduler
+            .snapshot(second_id)
+            .map_err(|_| ContextError::SchedulerFailed)?;
+        let first_steps = SCHEDULER_TASK_STEPS[0].load(Ordering::Acquire);
+        let second_steps = SCHEDULER_TASK_STEPS[1].load(Ordering::Acquire);
+
+        if tasks_completed != COOPERATIVE_TASKS as u64
+            || first.state != rustos_task_core::TaskState::Exited
+            || second.state != rustos_task_core::TaskState::Exited
+            || first_steps != COOPERATIVE_TASK_STEPS
+            || second_steps != COOPERATIVE_TASK_STEPS
+        {
+            return Err(ContextError::SchedulerFailed);
+        }
+
+        Ok(SchedulerReport {
+            dispatches,
+            tasks_completed,
+            first_task_runs: first.run_count,
+            second_task_runs: second.run_count,
+            first_task_steps: first_steps,
+            second_task_steps: second_steps,
+        })
+    })();
+
+    SCHEDULER_MAIN_CONTEXT.store(ptr::null_mut(), Ordering::Release);
+    for index in 0..COOPERATIVE_TASKS {
+        SCHEDULER_TASK_CONTEXTS[index].store(ptr::null_mut(), Ordering::Release);
+        SCHEDULER_TASK_STEPS[index].store(0, Ordering::Release);
+        SCHEDULER_TASK_DONE[index].store(false, Ordering::Release);
+    }
+
+    run_result
+}
+
+fn cooperative_yield(index: usize) {
+    let main = SCHEDULER_MAIN_CONTEXT.load(Ordering::Acquire);
+    let worker = SCHEDULER_TASK_CONTEXTS[index].load(Ordering::Acquire);
+    if main.is_null() || worker.is_null() {
+        context_return_trap();
+    }
+
+    // SAFETY: the scheduler owns both contexts for the lifetime of the probe;
+    // this worker is the only code that saves its own execution context.
+    if unsafe { switch_raw(worker, main) }.is_err() {
+        context_return_trap();
+    }
+}
+
+fn cooperative_worker(index: usize) -> ! {
+    for _ in 0..COOPERATIVE_TASK_STEPS {
+        SCHEDULER_TASK_STEPS[index].fetch_add(1, Ordering::Relaxed);
+        cooperative_yield(index);
+    }
+
+    SCHEDULER_TASK_DONE[index].store(true, Ordering::Release);
+    cooperative_yield(index);
+
+    // An exited task must never be scheduled again.
+    context_return_trap()
+}
+
+extern "C" fn cooperative_worker_zero() -> ! {
+    cooperative_worker(0)
+}
+
+extern "C" fn cooperative_worker_one() -> ! {
+    cooperative_worker(1)
 }
 
 fn clear_context_pointers() {
