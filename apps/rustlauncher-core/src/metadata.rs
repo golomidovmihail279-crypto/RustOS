@@ -7,7 +7,7 @@ extern crate alloc;
 
 use alloc::{collections::BTreeSet, format, string::{String, ToString}, vec::Vec};
 
-use crate::{tokenize_legacy_game_arguments, DownloadArtifact, LegacyArgumentError};
+use crate::{tokenize_legacy_game_arguments, validate_download_plan, DownloadArtifact, DownloadError, LegacyArgumentError};
 
 pub const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
@@ -292,6 +292,13 @@ pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryMetadata {
+    pub artifact: DownloadArtifact,
+    /// None means unconditional; Some([]) means no platform rule allows it.
+    pub rules: Option<Vec<JsonValue>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MinecraftVersionMetadata {
     pub id: String,
     pub main_class: String,
@@ -299,7 +306,7 @@ pub struct MinecraftVersionMetadata {
     pub asset_index_id: Option<String>,
     pub asset_index_download: Option<DownloadArtifact>,
     pub client_download: Option<DownloadArtifact>,
-    pub library_downloads: Vec<DownloadArtifact>,
+    pub library_downloads: Vec<LibraryMetadata>,
     pub jvm_arguments: Vec<JsonValue>,
     pub game_arguments: Vec<JsonValue>,
     pub legacy_game_arguments: Option<Vec<String>>,
@@ -479,7 +486,10 @@ fn version_pattern_matches(pattern: &str, version: &str) -> Result<bool, RuleEva
                 if library_downloads.len() >= 100_000 { return Err(MetadataError::TooManyLibraries); }
                 let path = required_string(artifact, "path")?.to_string();
                 let parsed = optional_download(Some(artifact), path)?.ok_or(MetadataError::InvalidField)?;
-                library_downloads.push(parsed);
+                let rules = library.get("rules").map(|value| {
+                    value.as_array().map(|items| items.to_vec()).ok_or(MetadataError::InvalidField)
+                }).transpose()?;
+                library_downloads.push(LibraryMetadata { artifact: parsed, rules });
             }
         }
     }
@@ -647,6 +657,54 @@ mod tests {
     }
 
     #[test]
+    fn filters_library_downloads_using_platform_rules() {
+        let json = alloc::format!(r#"{{
+            "id":"1.20.1",
+            "mainClass":"Main",
+            "libraries":[
+                {{"downloads":{{"artifact":{{"path":"linux/a.jar","url":"https://libraries.minecraft.net/a.jar","sha1":"{SHA1}","size":10}}}},"rules":[{{"action":"allow","os":{{"name":"linux"}}}}]}},
+                {{"downloads":{{"artifact":{{"path":"win/a.jar","url":"https://libraries.minecraft.net/b.jar","sha1":"{SHA1}","size":10}}}},"rules":[{{"action":"allow","os":{{"name":"windows"}}}}]}}
+            ]
+        }}"#);
+        let parsed = parse_version_metadata(&json).unwrap();
+        let libraries = parsed.library_artifacts_for_platform(&linux_platform()).unwrap();
+        assert_eq!(libraries.len(), 1);
+        assert_eq!(libraries[0].relative_path, "linux/a.jar");
+    }
+
+    #[test]
+    fn builds_a_trusted_download_plan_for_the_selected_platform() {
+        let json = alloc::format!(r#"{{
+            "id":"1.20.1",
+            "mainClass":"Main",
+            "assetIndex":{{"id":"15","url":"https://resources.download.minecraft.net/index.json","sha1":"{SHA1}","size":10}},
+            "downloads":{{"client":{{"url":"https://piston-data.mojang.com/client.jar","sha1":"{SHA1}","size":10}}}},
+            "libraries":[{{"downloads":{{"artifact":{{"path":"org/a.jar","url":"https://libraries.minecraft.net/a.jar","sha1":"{SHA1}","size":10}}}}}}]
+        }}"#);
+        let parsed = parse_version_metadata(&json).unwrap();
+        let plan = parsed.download_plan_for_platform(
+            &linux_platform(),
+            &["resources.download.minecraft.net","piston-data.mojang.com","libraries.minecraft.net"],
+        ).unwrap();
+        assert_eq!(plan.len(), 3);
+    }
+
+    #[test]
+    fn resolves_legacy_and_modern_arguments_for_current_platform() {
+        let modern = r#"{
+            "id":"1.20.1",
+            "mainClass":"Main",
+            "arguments":{"game":[
+                "--user","\${auth_player_name}",
+                {"rules":[{"action":"allow","os":{"name":"linux"}}],"value":"--linux"}
+            ]}
+        }"#;
+        let parsed = parse_version_metadata(modern).unwrap();
+        let (_, args) = parsed.resolved_arguments(&linux_platform()).unwrap();
+        assert_eq!(args, alloc::vec!["--user", "\${auth_player_name}", "--linux"]);
+    }
+
+    #[test]
     fn preserves_conditional_argument_objects_for_platform_rule_evaluation() {
         let json = r#"{
             "id":"1.20.1",
@@ -728,6 +786,18 @@ fn rule_matches(
     Ok((matches, allow))
 }
 
+fn evaluate_rules(
+    rules: &[JsonValue],
+    platform: &PlatformContext<'_>,
+) -> Result<bool, RuleEvaluationError> {
+    let mut allowed = false;
+    for rule in rules {
+        let (matches, allow) = rule_matches(rule, platform)?;
+        if matches { allowed = allow; }
+    }
+    Ok(allowed)
+}
+
 fn conditional_entry_allowed(
     entry: &JsonValue,
     platform: &PlatformContext<'_>,
@@ -735,14 +805,71 @@ fn conditional_entry_allowed(
     let JsonValue::Object(_) = entry else {
         return Err(RuleEvaluationError::InvalidRule);
     };
-    let Some(rules) = entry.get("rules") else { return Ok(true); };
-    let rules = rules.as_array().ok_or(RuleEvaluationError::InvalidRules)?;
-    let mut allowed = false;
-    for rule in rules {
-        let (matches, allow) = rule_matches(rule, platform)?;
-        if matches { allowed = allow; }
+    match entry.get("rules") {
+        None => Ok(true),
+        Some(JsonValue::Array(rules)) => evaluate_rules(rules, platform),
+        Some(_) => Err(RuleEvaluationError::InvalidRules),
     }
-    Ok(allowed)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManifestPlanError {
+    Rule(RuleEvaluationError),
+    Download(DownloadError),
+}
+
+/// High-level operations over already parsed version metadata.
+impl MinecraftVersionMetadata {
+    /// Returns only library artifacts whose ordered rules match this platform.
+    pub fn library_artifacts_for_platform(
+        &self,
+        platform: &PlatformContext<'_>,
+    ) -> Result<Vec<DownloadArtifact>, RuleEvaluationError> {
+        let mut output = Vec::new();
+        for library in &self.library_downloads {
+            let allowed = match library.rules.as_deref() {
+                None => true,
+                Some(rules) => evaluate_rules(rules, platform)?,
+            };
+            if allowed { output.push(library.artifact.clone()); }
+        }
+        Ok(output)
+    }
+
+    /// Converts the manifest's modern or legacy arguments into plain argv lists.
+    pub fn resolved_arguments(
+        &self,
+        platform: &PlatformContext<'_>,
+    ) -> Result<(Vec<String>, Vec<String>), RuleEvaluationError> {
+        let jvm = evaluate_argument_entries(&self.jvm_arguments, platform)?;
+        let game = if self.game_arguments.is_empty() {
+            self.legacy_game_arguments.clone().unwrap_or_default()
+        } else {
+            evaluate_argument_entries(&self.game_arguments, platform)?
+        };
+        Ok((jvm, game))
+    }
+
+    /// Combines the version JAR, asset index, and platform-specific libraries,
+    /// then applies the exact trusted-host and path-traversal policy.
+    pub fn download_plan_for_platform(
+        &self,
+        platform: &PlatformContext<'_>,
+        trusted_hosts: &[&str],
+    ) -> Result<Vec<DownloadArtifact>, ManifestPlanError> {
+        let mut output = Vec::new();
+        if let Some(asset_index) = &self.asset_index_download {
+            output.push(asset_index.clone());
+        }
+        if let Some(client) = &self.client_download {
+            output.push(client.clone());
+        }
+        output.extend(self.library_artifacts_for_platform(platform)
+            .map_err(ManifestPlanError::Rule)?);
+        validate_download_plan(&output, trusted_hosts)
+            .map_err(ManifestPlanError::Download)?;
+        Ok(output)
+    }
 }
 
 /// Expands modern JVM/game argument entries using Minecraft's ordered rule
