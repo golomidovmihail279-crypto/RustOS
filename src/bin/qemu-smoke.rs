@@ -37,6 +37,7 @@ const FAT32_LIST_MARKER: &str = "RUSTOS_FAT32_LIST_READY";
 const SCHEDULER_MARKER: &str = "RUSTOS_SCHEDULER_READY";
 const PREEMPTION_MARKER: &str = "RUSTOS_PREEMPTION_READY";
 const ACPI_MARKER: &str = "RUSTOS_ACPI_READY ";
+const ATA_WRITE_MARKER: &str = "RUSTOS_ATA_WRITE_READY";
 const DESKTOP_MARKER: &str = "RUSTOS_DESKTOP_READY";
 const KEY_EVENT_MARKER: &str = "RUSTOS_KEY_EVENT=a";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -46,6 +47,8 @@ const STORAGE_SECTOR_COUNT: u32 = 70_000;
 const STORAGE_PARTITION_START: u32 = 2_048;
 const STORAGE_DISK_SECTOR_COUNT: u32 = STORAGE_PARTITION_START + STORAGE_SECTOR_COUNT;
 const STORAGE_FILE_CONTENT: &[u8] = b"RustOS ATA PIO storage test\n";
+const STORAGE_WRITE_TEST_BEFORE: &[u8] = b"RUSTOS-ATA-WRITE-TEST-V1";
+const STORAGE_WRITE_TEST_AFTER: &[u8] = b"RUSTOS-ATA-WRITE-OK-V1";
 
 struct StorageFixture {
     path: PathBuf,
@@ -139,6 +142,18 @@ fn create_storage_fixture() -> std::io::Result<StorageFixture> {
     let mut contents = [0_u8; 512];
     contents[..STORAGE_FILE_CONTENT.len()].copy_from_slice(STORAGE_FILE_CONTENT);
     write_sector(&mut file, volume_start + 1233, &contents)?;
+
+    // The final FAT32 data sector is otherwise unallocated in this fixture.
+    // The kernel writes it only after matching this sentinel and only in the
+    // opt-in QEMU smoke configuration.
+    let mut scratch = [0_u8; 512];
+    scratch[..STORAGE_WRITE_TEST_BEFORE.len()]
+        .copy_from_slice(STORAGE_WRITE_TEST_BEFORE);
+    write_sector(
+        &mut file,
+        volume_start + u64::from(STORAGE_SECTOR_COUNT) - 1,
+        &scratch,
+    )?;
     file.sync_all()?;
 
     Ok(StorageFixture { path })
@@ -338,6 +353,7 @@ fn main() -> ExitCode {
     let mut scheduler_ready = false;
     let mut preemption_ready = false;
     let mut acpi_ready = false;
+    let mut ata_write_ready = false;
     let mut keyboard_test_sent = false;
     let mut keyboard_event_ready = false;
 
@@ -525,6 +541,9 @@ fn main() -> ExitCode {
                         && line.contains("runs=4,4")
                         && line.contains("steps=3,3");
                 }
+                if line.contains(ATA_WRITE_MARKER) {
+                    ata_write_ready = line.contains("sector_write_flush_readback=true");
+                }
                 if let Some(payload) = line.strip_prefix(ACPI_MARKER) {
                     let fields: Vec<&str> = payload.split_ascii_whitespace().collect();
                     let number = |name: &str| {
@@ -577,7 +596,7 @@ fn main() -> ExitCode {
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
                 }
-                if timer_ready && context_switch_ready && ring3_probe_ready && syscall_gate_ready && ring3_trap_ready && preemption_ready && acpi_ready {
+                if timer_ready && context_switch_ready && ring3_probe_ready && syscall_gate_ready && ring3_trap_ready && preemption_ready && acpi_ready && ata_write_ready {
                     break;
                 }
             }
@@ -644,13 +663,14 @@ fn main() -> ExitCode {
         && scheduler_ready
         && preemption_ready
         && acpi_ready
+        && ata_write_ready
         && (!cfg!(unix) || (keyboard_test_sent && keyboard_event_ready))
     {
-        println!("RustOS QEMU boot, PS/2 keyboard end-to-end input, ATA PIO primary-channel detection, read-only FAT32 file read and directory listing, ACPI RSDP/root-table/MADT discovery, cooperative round-robin and PIT-preemptive kernel schedulers, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
+        println!("RustOS QEMU boot, PS/2 keyboard end-to-end input, ATA PIO primary-channel detection and sentinel-gated sector write/flush/readback, read-only FAT32 file read and directory listing, ACPI RSDP/root-table/MADT discovery, cooperative round-robin and PIT-preemptive kernel schedulers, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}, ATA devices: {}, FAT32 test read: {}, FAT32 directory listing: {}, cooperative scheduler: {}, PIT pre-emption: {}, ACPI discovery: {}, key injected: {}, key event: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}, ATA devices: {}, FAT32 test read: {}, FAT32 directory listing: {}, cooperative scheduler: {}, PIT pre-emption: {}, ACPI discovery: {}, ATA write: {}, key injected: {}, key event: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -693,6 +713,7 @@ fn main() -> ExitCode {
             scheduler_ready,
             preemption_ready,
             acpi_ready,
+            ata_write_ready,
             keyboard_test_sent,
             keyboard_event_ready
         );
