@@ -296,8 +296,36 @@ pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LibraryMetadata {
+pub struct NativeClassifierMapping {
+    pub os_name: String,
+    /// Mojang may include the literal placeholder ${arch} in this value.
+    pub classifier_template: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeClassifierDownload {
+    pub classifier_name: String,
     pub artifact: DownloadArtifact,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeLibraryMetadata {
+    pub mappings: Vec<NativeClassifierMapping>,
+    pub classifiers: Vec<NativeClassifierDownload>,
+    pub excludes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeLibraryArtifact {
+    pub artifact: DownloadArtifact,
+    pub excludes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryMetadata {
+    /// Some for ordinary Maven library jars; native-only libraries may omit it.
+    pub artifact: Option<DownloadArtifact>,
+    pub native: Option<NativeLibraryMetadata>,
     /// None means unconditional; Some([]) means no platform rule allows it.
     pub rules: Option<Vec<JsonValue>>,
 }
@@ -363,6 +391,94 @@ fn hex_nibble(value: u8) -> Option<u8> {
         b'0'..=b'9' => Some(value - b'0'),
         b'a'..=b'f' => Some(value - b'a' + 10),
         b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn valid_native_exclude(value: &str) -> bool {
+    if value.is_empty() || value.starts_with('/') || value.starts_with('\\')
+        || value.contains('\\') || contains_control(value) {
+        return false;
+    }
+    let trimmed = value.trim_end_matches('/');
+    !trimmed.is_empty()
+        && trimmed.split('/').all(|segment| {
+            !segment.is_empty() && segment != "." && segment != ".."
+        })
+}
+
+fn parse_native_library_metadata(
+    library: &JsonValue,
+) -> Result<Option<NativeLibraryMetadata>, MetadataError> {
+    let Some(natives) = library.get("natives") else { return Ok(None); };
+    let mappings = natives.as_object().ok_or(MetadataError::InvalidField)?;
+    let mut parsed_mappings = Vec::new();
+
+    for (os_name, template) in mappings {
+        let template = template.as_str().ok_or(MetadataError::InvalidField)?;
+        if os_name.is_empty() || contains_control(os_name)
+            || template.is_empty() || contains_control(template) {
+            return Err(MetadataError::InvalidField);
+        }
+        parsed_mappings.push(NativeClassifierMapping {
+            os_name: os_name.clone(),
+            classifier_template: template.to_string(),
+        });
+    }
+
+    let classifiers = library.get("downloads")
+        .and_then(|downloads| downloads.get("classifiers"))
+        .and_then(JsonValue::as_object)
+        .ok_or(MetadataError::InvalidField)?;
+    if classifiers.len() > 256 { return Err(MetadataError::InvalidField); }
+
+    let mut parsed_classifiers = Vec::with_capacity(classifiers.len());
+    for (classifier_name, value) in classifiers {
+        if classifier_name.is_empty() || contains_control(classifier_name) {
+            return Err(MetadataError::InvalidField);
+        }
+        let path = required_string(value, "path")?.to_string();
+        let artifact = optional_download(Some(value), path)?.ok_or(MetadataError::InvalidField)?;
+        parsed_classifiers.push(NativeClassifierDownload {
+            classifier_name: classifier_name.clone(),
+            artifact,
+        });
+    }
+
+    let excludes = if let Some(extract) = library.get("extract") {
+        match extract.get("exclude") {
+            None => Vec::new(),
+            Some(values) => {
+                let values = values.as_array().ok_or(MetadataError::InvalidField)?;
+                if values.len() > 1024 { return Err(MetadataError::InvalidField); }
+                let mut parsed = Vec::with_capacity(values.len());
+                for value in values {
+                    let exclude = value.as_str().ok_or(MetadataError::InvalidField)?;
+                    if !valid_native_exclude(exclude) {
+                        return Err(MetadataError::InvalidField);
+                    }
+                    parsed.push(exclude.to_string());
+                }
+                parsed
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    Ok(Some(NativeLibraryMetadata {
+        mappings: parsed_mappings,
+        classifiers: parsed_classifiers,
+        excludes,
+    }))
+}
+
+fn native_arch_suffix(architecture: &str) -> Option<&'static str> {
+    match architecture {
+        "x86_64" | "amd64" | "x86-64" => Some("64"),
+        "x86" | "i386" | "i486" | "i586" | "i686" => Some("32"),
+        "aarch64" | "arm64" => Some("arm64"),
+        "arm" | "armv7" | "armv7l" => Some("32"),
         _ => None,
     }
 }
@@ -436,6 +552,8 @@ pub enum RuleEvaluationError {
     UnknownFeature,
     UnsupportedVersionPattern,
     InvalidArgumentValue,
+    UnknownNativeArchitecture,
+    MissingNativeClassifier,
     RegexComplexityLimit,
 }
 
@@ -950,6 +1068,86 @@ mod version_manifest_tests {    #[test]
     }
 
     #[test]
+    fn parses_and_selects_native_only_libraries_for_linux() {
+        let json = r#"{
+            "id":"1.8.9",
+            "mainClass":"net.minecraft.client.main.Main",
+            "libraries":[{
+                "name":"org.lwjgl.lwjgl:lwjgl-platform:2.9.4",
+                "downloads":{"classifiers":{
+                    "natives-linux-64":{
+                        "path":"org/lwjgl/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar",
+                        "url":"https://libraries.minecraft.net/org/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar",
+                        "sha1":"0123456789abcdef0123456789abcdef01234567",
+                        "size":100
+                    },
+                    "natives-windows-64":{
+                        "path":"org/lwjgl/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-windows.jar",
+                        "url":"https://libraries.minecraft.net/org/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-windows.jar",
+                        "sha1":"0123456789abcdef0123456789abcdef01234567",
+                        "size":101
+                    }
+                }},
+                "natives":{"linux":"natives-linux-${arch}","windows":"natives-windows-${arch}"},
+                "extract":{"exclude":["META-INF/"]},
+                "rules":[{"action":"allow","os":{"name":"linux"}}]
+            }]
+        }"#;
+        let parsed = parse_version_metadata(json).unwrap();
+        assert_eq!(parsed.library_downloads.len(), 1);
+        assert!(parsed.library_downloads[0].artifact.is_none());
+
+        let selected = parsed.native_artifacts_for_platform(&linux_platform()).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].artifact.relative_path.ends_with("natives-linux.jar"));
+        assert_eq!(selected[0].excludes, alloc::vec!["META-INF/"]);
+
+        let plan = parsed.download_plan_for_platform(
+            &linux_platform(),
+            &["libraries.minecraft.net"],
+        ).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0], selected[0].artifact);
+    }
+
+    #[test]
+    fn rejects_native_classifier_for_unknown_architecture() {
+        let json = r#"{
+            "id":"1.8.9",
+            "mainClass":"Main",
+            "libraries":[{
+                "downloads":{"classifiers":{
+                    "natives-linux-64":{"path":"native.jar","url":"https://libraries.minecraft.net/native.jar","sha1":"0123456789abcdef0123456789abcdef01234567","size":1}
+                }},
+                "natives":{"linux":"natives-linux-${arch}"}
+            }]
+        }"#;
+        let parsed = parse_version_metadata(json).unwrap();
+        let mut platform = linux_platform();
+        platform.architecture = "mips64";
+        assert_eq!(
+            parsed.native_artifacts_for_platform(&platform),
+            Err(RuleEvaluationError::UnknownNativeArchitecture),
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_native_extraction_exclusions() {
+        let json = r#"{
+            "id":"1.8.9",
+            "mainClass":"Main",
+            "libraries":[{
+                "downloads":{"classifiers":{
+                    "natives-linux-64":{"path":"native.jar","url":"https://libraries.minecraft.net/native.jar","sha1":"0123456789abcdef0123456789abcdef01234567","size":1}
+                }},
+                "natives":{"linux":"natives-linux-64"},
+                "extract":{"exclude":["../../outside"]}
+            }]
+        }"#;
+        assert_eq!(parse_version_metadata(json), Err(MetadataError::InvalidField));
+    }
+
+    #[test]
     fn preserves_conditional_argument_objects_for_platform_rule_evaluation() {
         let json = r#"{
             "id":"1.20.1",
@@ -1060,7 +1258,48 @@ impl MinecraftVersionMetadata {
                 None => true,
                 Some(rules) => evaluate_rules(rules, platform)?,
             };
-            if allowed { output.push(library.artifact.clone()); }
+            if allowed {
+                if let Some(artifact) = &library.artifact {
+                    output.push(artifact.clone());
+                }
+            }
+        }
+        Ok(output)
+    }
+
+    /// Selects and resolves the platform's native archive from Mojang's
+    /// classifier map. Unsupported architectures fail instead of silently
+    /// launching without native libraries.
+    pub fn native_artifacts_for_platform(
+        &self,
+        platform: &PlatformContext<'_>,
+    ) -> Result<Vec<NativeLibraryArtifact>, RuleEvaluationError> {
+        let mut output = Vec::new();
+        for library in &self.library_downloads {
+            let allowed = match library.rules.as_deref() {
+                None => true,
+                Some(rules) => evaluate_rules(rules, platform)?,
+            };
+            if !allowed { continue; }
+            let Some(native) = &library.native else { continue; };
+            let Some(mapping) = native.mappings.iter()
+                .find(|mapping| mapping.os_name == platform.os.name()) else {
+                continue;
+            };
+            let classifier_name = if mapping.classifier_template.contains("${arch}") {
+                let suffix = native_arch_suffix(platform.architecture)
+                    .ok_or(RuleEvaluationError::UnknownNativeArchitecture)?;
+                mapping.classifier_template.replace("${arch}", suffix)
+            } else {
+                mapping.classifier_template.clone()
+            };
+            let classifier = native.classifiers.iter()
+                .find(|item| item.classifier_name == classifier_name)
+                .ok_or(RuleEvaluationError::MissingNativeClassifier)?;
+            output.push(NativeLibraryArtifact {
+                artifact: classifier.artifact.clone(),
+                excludes: native.excludes.clone(),
+            });
         }
         Ok(output)
     }
@@ -1095,6 +1334,10 @@ impl MinecraftVersionMetadata {
         }
         output.extend(self.library_artifacts_for_platform(platform)
             .map_err(ManifestPlanError::Rule)?);
+        output.extend(self.native_artifacts_for_platform(platform)
+            .map_err(ManifestPlanError::Rule)?
+            .into_iter()
+            .map(|native| native.artifact));
         validate_download_plan(&output, trusted_hosts)
             .map_err(ManifestPlanError::Download)?;
         Ok(output)
@@ -1169,15 +1412,23 @@ pub fn parse_version_metadata(input: &str) -> Result<MinecraftVersionMetadata, M
     if let Some(libraries) = root.get("libraries") {
         let libraries = libraries.as_array().ok_or(MetadataError::InvalidField)?;
         for library in libraries {
-            if let Some(artifact) = library.get("downloads").and_then(|downloads| downloads.get("artifact")) {
-                if library_downloads.len() >= 100_000 { return Err(MetadataError::TooManyLibraries); }
-                let path = required_string(artifact, "path")?.to_string();
-                let parsed = optional_download(Some(artifact), path)?.ok_or(MetadataError::InvalidField)?;
-                let rules = library.get("rules").map(|value| {
-                    value.as_array().map(|items| items.to_vec()).ok_or(MetadataError::InvalidField)
-                }).transpose()?;
-                library_downloads.push(LibraryMetadata { artifact: parsed, rules });
+            if library_downloads.len() >= 100_000 { return Err(MetadataError::TooManyLibraries); }
+            let artifact = if let Some(value) = library
+                .get("downloads")
+                .and_then(|downloads| downloads.get("artifact")) {
+                let path = required_string(value, "path")?.to_string();
+                optional_download(Some(value), path)?
+            } else {
+                None
+            };
+            let native = parse_native_library_metadata(library)?;
+            if artifact.is_none() && native.is_none() {
+                continue;
             }
+            let rules = library.get("rules").map(|value| {
+                value.as_array().map(|items| items.to_vec()).ok_or(MetadataError::InvalidField)
+            }).transpose()?;
+            library_downloads.push(LibraryMetadata { artifact, native, rules });
         }
     }
 

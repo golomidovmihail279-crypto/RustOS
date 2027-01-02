@@ -159,13 +159,35 @@ pub struct LaunchPlan {
     pub arguments: Vec<String>,
 }
 
+impl Drop for LaunchPlan {
+    fn drop(&mut self) {
+        let mut wipe_next = false;
+        for argument in &mut self.arguments {
+            let is_access_token_flag = argument == "--accessToken";
+            if wipe_next || argument.starts_with("--accessToken=") {
+                // SAFETY: Replacing every byte with ASCII NUL preserves UTF-8 validity.
+                // The string is exclusively borrowed from this LaunchPlan during drop.
+                unsafe { argument.as_bytes_mut().fill(0); }
+            }
+            wipe_next = is_access_token_flag;
+        }
+    }
+}
+
 impl core::fmt::Debug for LaunchPlan {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let redacted: Vec<&str> = self.arguments.iter().enumerate().map(|(index, arg)| {
-            if index > 0 && self.arguments[index - 1] == "--accessToken" {
+        let mut redact_next = false;
+        let redacted: Vec<&str> = self.arguments.iter().map(|argument| {
+            if redact_next {
+                redact_next = false;
                 "[REDACTED]"
+            } else if argument == "--accessToken" {
+                redact_next = true;
+                argument.as_str()
+            } else if argument.starts_with("--accessToken=") {
+                "--accessToken=[REDACTED]"
             } else {
-                arg.as_str()
+                argument.as_str()
             }
         }).collect();
 
@@ -751,7 +773,9 @@ mod tests {
         assert!(session_debug.contains("[REDACTED]"));
         assert!(!session_debug.contains("secret-token"));
 
-        let plan = LaunchPlan::build(&profile(), &artifacts(), &session).unwrap();
+        let mut launch_artifacts = artifacts();
+        launch_artifacts.game_arguments.push("--accessToken=${auth_access_token}".into());
+        let plan = LaunchPlan::build(&profile(), &launch_artifacts, &session).unwrap();
         let plan_debug = alloc::format!("{:?}", plan);
         assert!(plan_debug.contains("[REDACTED]"));
         assert!(!plan_debug.contains("secret-token"));
