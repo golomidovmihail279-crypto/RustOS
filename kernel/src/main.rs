@@ -29,7 +29,9 @@ use core::alloc::Layout;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use rustos_memory_core::{FrameAllocator, MemoryRegion as RustOsMemoryRegion};
-use rustos_fat32_core::{DirectoryEntry, FsError, SECTOR_SIZE};
+use rustos_fat32_core::{DirectoryEntry, FsError};
+#[cfg(feature = "ring3-smoke")]
+use rustos_fat32_core::SECTOR_SIZE;
 use rustos_input_core::Key;
 use rustos_shell_core::{Command as ShellCommand, LineBuffer};
 use rustos_vm_core::PagePermissions;
