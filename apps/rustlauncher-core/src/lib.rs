@@ -389,8 +389,11 @@ impl DownloadArtifact {
             return Err(DownloadError::InvalidUrl);
         };
         let authority = authority_and_path.split('/').next().unwrap_or("");
+        let path_and_more = &authority_and_path[authority.len()..];
         if authority.is_empty() || authority.contains('@') || authority.contains(':')
-            || contains_control(authority) || authority.bytes().any(|b| b.is_ascii_uppercase()) {
+            || contains_control(&self.url) || self.url.chars().any(|ch| ch.is_whitespace())
+            || contains_control(authority) || authority.bytes().any(|b| b.is_ascii_uppercase())
+            || !path_and_more.starts_with('/') {
             return Err(DownloadError::InvalidUrl);
         }
         if !trusted_hosts.iter().any(|host| *host == authority) {
@@ -398,6 +401,43 @@ impl DownloadArtifact {
         }
         Ok(())
     }
+}
+
+/// Platform service that inspects a completed file without trusting the HTTP response.
+pub trait ArtifactIntegrityProvider {
+    type Error;
+
+    fn file_size(&mut self, relative_path: &str) -> Result<u64, Self::Error>;
+    fn sha1_file(&mut self, relative_path: &str) -> Result<[u8; 20], Self::Error>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactVerificationError<E> {
+    Storage(E),
+    SizeMismatch,
+    Sha1Mismatch,
+}
+
+/// A downloaded artifact is not accepted until its on-disk size and SHA-1 match
+/// the metadata. The filesystem layer supplies the actual file hashing routine.
+pub fn verify_downloaded_artifact<V: ArtifactIntegrityProvider>(
+    artifact: &DownloadArtifact,
+    verifier: &mut V,
+) -> Result<(), ArtifactVerificationError<V::Error>> {
+    if let Some(expected_size) = artifact.expected_size {
+        let actual_size = verifier.file_size(&artifact.relative_path)
+            .map_err(ArtifactVerificationError::Storage)?;
+        if actual_size != expected_size {
+            return Err(ArtifactVerificationError::SizeMismatch);
+        }
+    }
+
+    let actual_sha1 = verifier.sha1_file(&artifact.relative_path)
+        .map_err(ArtifactVerificationError::Storage)?;
+    if actual_sha1 != artifact.expected_sha1 {
+        return Err(ArtifactVerificationError::Sha1Mismatch);
+    }
+    Ok(())
 }
 
 /// Validates all planned destinations and rejects duplicate output paths.
@@ -617,6 +657,55 @@ mod tests {
             Err(DownloadError::InvalidUrl));
         assert_eq!(download("a.jar", "https://user@libraries.minecraft.net/a.jar").validate(&["libraries.minecraft.net"]),
             Err(DownloadError::InvalidUrl));
+    }
+
+    struct MockIntegrityProvider {
+        size: u64,
+        sha1: [u8; 20],
+    }
+
+    impl ArtifactIntegrityProvider for MockIntegrityProvider {
+        type Error = ();
+
+        fn file_size(&mut self, _relative_path: &str) -> Result<u64, Self::Error> {
+            Ok(self.size)
+        }
+
+        fn sha1_file(&mut self, _relative_path: &str) -> Result<[u8; 20], Self::Error> {
+            Ok(self.sha1)
+        }
+    }
+
+    #[test]
+    fn accepts_downloads_only_after_size_and_hash_match() {
+        let artifact = DownloadArtifact {
+            relative_path: "libraries/a.jar".into(),
+            url: "https://libraries.minecraft.net/a.jar".into(),
+            expected_size: Some(12),
+            expected_sha1: [7; 20],
+        };
+        let mut verifier = MockIntegrityProvider { size: 12, sha1: [7; 20] };
+        assert_eq!(verify_downloaded_artifact(&artifact, &mut verifier), Ok(()));
+    }
+
+    #[test]
+    fn rejects_downloads_with_wrong_size_or_hash() {
+        let artifact = DownloadArtifact {
+            relative_path: "libraries/a.jar".into(),
+            url: "https://libraries.minecraft.net/a.jar".into(),
+            expected_size: Some(12),
+            expected_sha1: [7; 20],
+        };
+        let mut wrong_size = MockIntegrityProvider { size: 13, sha1: [7; 20] };
+        assert_eq!(
+            verify_downloaded_artifact(&artifact, &mut wrong_size),
+            Err(ArtifactVerificationError::SizeMismatch),
+        );
+        let mut wrong_hash = MockIntegrityProvider { size: 12, sha1: [8; 20] };
+        assert_eq!(
+            verify_downloaded_artifact(&artifact, &mut wrong_hash),
+            Err(ArtifactVerificationError::Sha1Mismatch),
+        );
     }
 
     #[test]
