@@ -15,6 +15,8 @@ const STATUS_ERROR: u8 = 1 << 0;
 const STATUS_DEVICE_FAULT: u8 = 1 << 5;
 const STATUS_DRQ: u8 = 1 << 3;
 const STATUS_BUSY: u8 = 1 << 7;
+const COMMAND_WRITE_SECTORS: u8 = 0x30;
+const COMMAND_FLUSH_CACHE: u8 = 0xE7;
 const MAX_POLL_ITERATIONS: usize = 1_000_000;
 const LBA28_LIMIT: u64 = 1 << 28;
 
@@ -23,6 +25,7 @@ pub enum AtaError {
     NoDevice,
     UnsupportedDevice,
     UnsupportedCapacity,
+    FlushCacheUnsupported,
     Timeout,
     DeviceError,
     DeviceFault,
@@ -37,6 +40,7 @@ pub enum AtaError {
 pub struct AtaPioDisk {
     drive: u8,
     sectors: u64,
+    flush_cache_supported: bool,
 }
 
 impl AtaPioDisk {
@@ -84,9 +88,10 @@ impl AtaPioDisk {
 
         wait_for_data_request()?;
 
-        let (lba_supported, sectors_28) = unsafe {
+        let (lba_supported, flush_cache_supported, sectors_28) = unsafe {
             let mut data = Port::<u16>::new(PRIMARY_COMMAND_BASE + DATA_REGISTER);
             let mut lba_supported = false;
+            let mut flush_cache_supported = false;
             let mut capacity_low = 0_u16;
             let mut capacity_high = 0_u16;
 
@@ -94,6 +99,10 @@ impl AtaPioDisk {
                 let word = data.read();
                 match index {
                     49 => lba_supported = word & (1 << 9) != 0,
+                    83 => {
+                        let valid = word & 0xC000 == 0x4000;
+                        flush_cache_supported = valid && word & (1 << 12) != 0;
+                    },
                     60 => capacity_low = word,
                     61 => capacity_high = word,
                     _ => {}
@@ -102,6 +111,7 @@ impl AtaPioDisk {
 
             (
                 lba_supported,
+                flush_cache_supported,
                 u32::from(capacity_low) | (u32::from(capacity_high) << 16),
             )
         };
@@ -116,7 +126,7 @@ impl AtaPioDisk {
         }
 
         wait_not_busy()?;
-        Ok(Self { drive, sectors })
+        Ok(Self { drive, sectors, flush_cache_supported })
     }
 
     /// Probes primary IDE master and slave; an empty bay is non-fatal.
@@ -129,6 +139,10 @@ impl AtaPioDisk {
 
     pub const fn capacity_sectors(&self) -> u64 {
         self.sectors
+    }
+
+    pub const fn write_supported(&self) -> bool {
+        self.flush_cache_supported
     }
 
     /// Reads one 512-byte sector using ATA READ SECTORS (28-bit LBA).
@@ -175,6 +189,65 @@ impl AtaPioDisk {
 
         wait_not_busy()
     }
+
+    /// Writes one 512-byte sector using ATA WRITE SECTORS (28-bit LBA).
+    ///
+    /// The driver rejects devices that do not advertise FLUSH CACHE support.
+    /// The data transfer is followed by FLUSH CACHE (E7h), so success means the
+    /// device acknowledged both the sector write and its cache flush.
+    pub fn write_sector(
+        &mut self,
+        lba: u64,
+        input: &[u8; SECTOR_SIZE],
+    ) -> Result<(), AtaError> {
+        if lba >= self.sectors || lba >= LBA28_LIMIT {
+            return Err(AtaError::OutOfRange);
+        }
+        if !self.flush_cache_supported {
+            return Err(AtaError::FlushCacheUnsupported);
+        }
+
+        wait_not_busy()?;
+
+        unsafe {
+            let mut control = Port::<u8>::new(PRIMARY_CONTROL_PORT);
+            let mut drive_head = Port::<u8>::new(PRIMARY_COMMAND_BASE + DRIVE_HEAD_REGISTER);
+            let mut sector_count = Port::<u8>::new(PRIMARY_COMMAND_BASE + SECTOR_COUNT_REGISTER);
+            let mut lba_low = Port::<u8>::new(PRIMARY_COMMAND_BASE + LBA_LOW_REGISTER);
+            let mut lba_mid = Port::<u8>::new(PRIMARY_COMMAND_BASE + LBA_MID_REGISTER);
+            let mut lba_high = Port::<u8>::new(PRIMARY_COMMAND_BASE + LBA_HIGH_REGISTER);
+            let mut command = Port::<u8>::new(PRIMARY_COMMAND_BASE + STATUS_COMMAND_REGISTER);
+
+            control.write(0x02);
+            drive_head.write(
+                0xE0 | (self.drive << 4) | (((lba >> 24) as u8) & 0x0F),
+            );
+            delay_400ns();
+            sector_count.write(1);
+            lba_low.write(lba as u8);
+            lba_mid.write((lba >> 8) as u8);
+            lba_high.write((lba >> 16) as u8);
+            command.write(COMMAND_WRITE_SECTORS);
+        }
+
+        wait_for_data_request()?;
+
+        unsafe {
+            let mut data = Port::<u16>::new(PRIMARY_COMMAND_BASE + DATA_REGISTER);
+            for bytes in input.chunks_exact(2) {
+                data.write(u16::from_le_bytes([bytes[0], bytes[1]]));
+            }
+        }
+
+        wait_not_busy()?;
+
+        // Force volatile write cache contents to stable media before success.
+        unsafe {
+            let mut command = Port::<u8>::new(PRIMARY_COMMAND_BASE + STATUS_COMMAND_REGISTER);
+            command.write(COMMAND_FLUSH_CACHE);
+        }
+        wait_not_busy()
+    }
 }
 
 impl BlockDevice for AtaPioDisk {
@@ -188,6 +261,17 @@ impl BlockDevice for AtaPioDisk {
         output: &mut [u8; SECTOR_SIZE],
     ) -> Result<(), BlockIoError> {
         AtaPioDisk::read_sector(self, lba, output).map_err(|_| BlockIoError::Io)
+    }
+
+    fn write_sector(
+        &mut self,
+        lba: u64,
+        input: &[u8; SECTOR_SIZE],
+    ) -> Result<(), BlockIoError> {
+        if !self.flush_cache_supported {
+            return Err(BlockIoError::ReadOnly);
+        }
+        AtaPioDisk::write_sector(self, lba, input).map_err(|_| BlockIoError::Io)
     }
 }
 
