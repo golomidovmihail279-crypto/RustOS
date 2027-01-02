@@ -690,49 +690,49 @@ pub fn on_timer_interrupt() {
         if !stacks_valid {
             state.failed = true;
             state.finished = true;
-            return Some((
+            Some((
                 ptr::addr_of_mut!(state.workers[current_index]),
                 ptr::addr_of!(state.main),
                 true,
-            ));
-        }
-
-        if state.done[current_index].load(Ordering::Acquire) {
-            if state.scheduler.exit_current().is_err() {
-                state.failed = true;
-                return;
-            }
-            state.tasks_completed = state.tasks_completed.saturating_add(1);
-        }
-
-        match state.scheduler.schedule_next() {
-            Some(next_id) => {
-                let Some(next_index) = state.task_ids.iter().position(|id| *id == next_id) else {
+            ))
+        } else {
+            if state.done[current_index].load(Ordering::Acquire) {
+                if state.scheduler.exit_current().is_err() {
                     state.failed = true;
                     return;
-                };
-                if current_index == next_index {
-                    None
-                } else {
-                    state.task_switches.fetch_add(1, Ordering::Relaxed);
+                }
+                state.tasks_completed = state.tasks_completed.saturating_add(1);
+            }
+
+            match state.scheduler.schedule_next() {
+                Some(next_id) => {
+                    let Some(next_index) = state.task_ids.iter().position(|id| *id == next_id) else {
+                        state.failed = true;
+                        return;
+                    };
+                    if current_index == next_index {
+                        None
+                    } else {
+                        state.task_switches.fetch_add(1, Ordering::Relaxed);
+                        Some((
+                            ptr::addr_of_mut!(state.workers[current_index]),
+                            ptr::addr_of!(state.workers[next_index]),
+                            false,
+                        ))
+                    }
+                }
+                None => {
+                    if state.tasks_completed != TIMER_PREEMPTION_TASKS as u64 {
+                        state.failed = true;
+                        return;
+                    }
+                    state.finished = true;
                     Some((
                         ptr::addr_of_mut!(state.workers[current_index]),
-                        ptr::addr_of!(state.workers[next_index]),
-                        false,
+                        ptr::addr_of!(state.main),
+                        true,
                     ))
                 }
-            }
-            None => {
-                if state.tasks_completed != TIMER_PREEMPTION_TASKS as u64 {
-                    state.failed = true;
-                    return;
-                }
-                state.finished = true;
-                Some((
-                    ptr::addr_of_mut!(state.workers[current_index]),
-                    ptr::addr_of!(state.main),
-                    true,
-                ))
             }
         }
     };
