@@ -94,6 +94,9 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Add FAT32 create-only 8.3 file support in existing directories with bounded free-cluster preflight, FAT mirroring/active-FAT handling, FSInfo hint invalidation, data/FAT-before-directory commit ordering and unit tests
 - [x] Verify ATA-backed FAT32 file creation, readback and directory enumeration in QEMU using only the dedicated sentinel-marked temporary disk
 - [x] Expose explicit-disk DISKS and create-only CREATE DISK FILE.TXT [TEXT] commands in the diagnostic shell; reject disks without verified FLUSH CACHE support
+- [x] Add copy-on-write replacement for existing FAT32 8.3 files; validate old chain, preflight new clusters, switch directory entry, then reclaim old clusters
+- [x] Expose explicit-disk WRITE DISK FILE.TXT TEXT in the diagnostic shell with bounded old/new cluster scratch and FLUSH CACHE capability checks
+- [x] Verify FAT32 replacement readback and old-chain reclamation on the sentinel-marked QEMU disk
 - [ ] Add file editing, append, rename/delete, graphical file manager, and safe directory growth
 - [ ] Add directory growth, file replacement/deletion, LFN, crash recovery and journaling before exposing general filesystem writes
 - [x] Primary MBR FAT32 partition probing and FAT32 superfloppy detection
