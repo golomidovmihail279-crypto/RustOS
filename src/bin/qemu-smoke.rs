@@ -1,4 +1,6 @@
-use std::io::{BufRead, BufReader};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -29,11 +31,119 @@ const USER_PAGE_ACCESS_MARKER: &str = "RUSTOS_USER_PAGE_ACCESS_READY";
 const TIMER_MARKER: &str = "RUSTOS_TIMER_READY";
 const PCI_MARKER_PREFIX: &str = "RUSTOS_PCI_READY count=";
 const GPU_MARKER_PREFIX: &str = "RUSTOS_GPU_READY count=";
+const ATA_MARKER_PREFIX: &str = "RUSTOS_ATA_READY devices=";
+const FAT32_READ_MARKER: &str = "RUSTOS_FAT32_READ_READY";
 const DESKTOP_MARKER: &str = "RUSTOS_DESKTOP_READY";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
 
+
+const STORAGE_SECTOR_COUNT: u32 = 70_000;
+const STORAGE_FILE_CONTENT: &[u8] = b"RustOS ATA PIO storage test\n";
+
+struct StorageFixture {
+    path: PathBuf,
+}
+
+impl Drop for StorageFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn create_storage_fixture() -> std::io::Result<StorageFixture> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "rustos-ata-smoke-{}-{nonce}.img",
+        std::process::id()
+    ));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&path)?;
+    file.set_len(u64::from(STORAGE_SECTOR_COUNT) * 512)?;
+
+    let mut boot = [0_u8; 512];
+    boot[..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+    boot[3..11].copy_from_slice(b"RUSTOS  ");
+    put_u16(&mut boot, 11, 512);
+    boot[13] = 1;
+    put_u16(&mut boot, 14, 32);
+    boot[16] = 2;
+    put_u16(&mut boot, 17, 0);
+    put_u16(&mut boot, 19, 0);
+    boot[21] = 0xF8;
+    put_u16(&mut boot, 22, 0);
+    put_u16(&mut boot, 24, 63);
+    put_u16(&mut boot, 26, 255);
+    put_u32(&mut boot, 28, 0);
+    put_u32(&mut boot, 32, STORAGE_SECTOR_COUNT);
+    put_u32(&mut boot, 36, 600);
+    put_u16(&mut boot, 40, 0);
+    put_u16(&mut boot, 42, 0);
+    put_u32(&mut boot, 44, 2);
+    put_u16(&mut boot, 48, 1);
+    put_u16(&mut boot, 50, 6);
+    boot[64] = 0x80;
+    boot[66] = 0x29;
+    put_u32(&mut boot, 67, 0x5255_5354);
+    boot[71..82].copy_from_slice(b"RUSTOS     ");
+    boot[82..90].copy_from_slice(b"FAT32   ");
+    boot[510] = 0x55;
+    boot[511] = 0xAA;
+    write_sector(&mut file, 0, &boot)?;
+
+    let mut fat = [0_u8; 512];
+    put_u32(&mut fat, 0, 0x0FFF_FFF8);
+    put_u32(&mut fat, 4, 0xFFFF_FFFF);
+    put_u32(&mut fat, 8, 0x0FFF_FFFF);
+    put_u32(&mut fat, 12, 0x0FFF_FFFF);
+    write_sector(&mut file, 32, &fat)?;
+    write_sector(&mut file, 632, &fat)?;
+
+    let mut root = [0_u8; 512];
+    root[..11].copy_from_slice(b"RUSTOS  TXT");
+    root[11] = 0x20;
+    put_u16(&mut root, 20, 0);
+    put_u16(&mut root, 26, 3);
+    put_u32(&mut root, 28, STORAGE_FILE_CONTENT.len() as u32);
+    write_sector(&mut file, 1232, &root)?;
+
+    let mut contents = [0_u8; 512];
+    contents[..STORAGE_FILE_CONTENT.len()].copy_from_slice(STORAGE_FILE_CONTENT);
+    write_sector(&mut file, 1233, &contents)?;
+    file.sync_all()?;
+
+    Ok(StorageFixture { path })
+}
+
+fn write_sector(file: &mut File, lba: u64, sector: &[u8; 512]) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(lba * 512))?;
+    file.write_all(sector)
+}
+
+fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
 fn main() -> ExitCode {
     let image = env!("RUSTOS_BIOS_IMAGE");
+    let storage_fixture = match create_storage_fixture() {
+        Ok(fixture) => fixture,
+        Err(error) => {
+            eprintln!("Could not create the temporary FAT32 test disk: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut child = match Command::new("qemu-system-x86_64")
         .arg("-machine")
         .arg("pc")
@@ -44,7 +154,12 @@ fn main() -> ExitCode {
         .arg("-m")
         .arg("128M")
         .arg("-drive")
-        .arg(format!("format=raw,file={image}"))
+        .arg(format!("format=raw,file={image},if=ide,index=0"))
+        .arg("-drive")
+        .arg(format!(
+            "format=raw,file={},if=ide,index=1",
+            storage_fixture.path.display()
+        ))
         .arg("-serial")
         .arg("stdio")
         .arg("-display")
@@ -117,6 +232,8 @@ fn main() -> ExitCode {
     let mut pci_ready = false;
     let mut gpu_ready = false;
     let mut desktop_ready = false;
+    let mut ata_ready = false;
+    let mut fat32_read_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
         let remaining = BOOT_TIMEOUT.saturating_sub(started.elapsed());
@@ -263,6 +380,13 @@ fn main() -> ExitCode {
                 if let Some(count) = line.strip_prefix(GPU_MARKER_PREFIX) {
                     gpu_ready = count.trim().parse::<usize>().is_ok_and(|value| value > 0);
                 }
+                if let Some(count) = line.strip_prefix(ATA_MARKER_PREFIX) {
+                    ata_ready = count.trim().parse::<usize>().is_ok_and(|value| value >= 2);
+                }
+                if line.contains(FAT32_READ_MARKER) {
+                    fat32_read_ready = line.contains("content=true")
+                        && line.contains("bytes=");
+                }
                 if line.contains(TIMER_MARKER) {
                     timer_ready = true;
                 }
@@ -327,12 +451,14 @@ fn main() -> ExitCode {
         && pci_ready
         && gpu_ready
         && desktop_ready
+        && ata_ready
+        && fat32_read_ready
     {
-        println!("RustOS QEMU boot, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, and PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
+        println!("RustOS QEMU boot, ATA PIO primary-channel detection, read-only FAT32 file read, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}, ATA devices: {}, FAT32 test read: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -368,7 +494,9 @@ fn main() -> ExitCode {
             timer_ready,
             pci_ready,
             gpu_ready,
-            desktop_ready
+            desktop_ready,
+            ata_ready,
+            fat32_read_ready
         );
         ExitCode::FAILURE
     }
