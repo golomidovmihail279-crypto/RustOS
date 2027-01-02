@@ -203,7 +203,7 @@ fn expand_argument(value: &str, context: &ArgumentContext<'_>) -> Result<String,
     let mut remaining = value;
 
     loop {
-        let Some(start) = remaining.find("\${") else {
+        let Some(start) = remaining.find("${") else {
             output.push_str(remaining);
             break;
         };
@@ -276,7 +276,7 @@ impl LaunchPlan {
         }
         if !has_class_path {
             arguments.push("-cp".to_string());
-            arguments.push(class_path);
+            arguments.push(class_path.clone());
         }
         arguments.push(artifacts.main_class.clone());
 
@@ -383,17 +383,17 @@ mod tests {
             main_class: "net.minecraft.client.main.Main".into(),
             class_path: alloc::vec!["libraries/client.jar".into(), "versions/client.jar".into()],
             required_java_major_version: 8,
-            jvm_arguments: alloc::vec!["-Djava.library.path=\${natives_directory}".into(), "-cp".into(), "\${classpath}".into()],
+            jvm_arguments: alloc::vec!["-Djava.library.path=${natives_directory}".into(), "-cp".into(), "${classpath}".into()],
             game_arguments: alloc::vec![
-                "--username".into(), "\${auth_player_name}".into(),
-                "--version".into(), "\${version_name}".into(),
-                "--gameDir".into(), "\${game_directory}".into(),
-                "--assetsDir".into(), "\${assets_root}".into(),
-                "--assetIndex".into(), "\${assets_index_name}".into(),
-                "--uuid".into(), "\${auth_uuid}".into(),
-                "--accessToken".into(), "\${auth_access_token}".into(),
-                "--userType".into(), "\${user_type}".into(),
-                "--versionType".into(), "\${version_type}".into(),
+                "--username".into(), "${auth_player_name}".into(),
+                "--version".into(), "${version_name}".into(),
+                "--gameDir".into(), "${game_directory}".into(),
+                "--assetsDir".into(), "${assets_root}".into(),
+                "--assetIndex".into(), "${assets_index_name}".into(),
+                "--uuid".into(), "${auth_uuid}".into(),
+                "--accessToken".into(), "${auth_access_token}".into(),
+                "--userType".into(), "${user_type}".into(),
+                "--versionType".into(), "${version_type}".into(),
             ],
             assets_directory: "assets".into(),
             asset_index: "1.8".into(),
@@ -458,14 +458,14 @@ mod tests {
     #[test]
     fn rejects_unknown_manifest_placeholders() {
         let mut a = artifacts();
-        a.game_arguments.push("\${unknown_placeholder}".into());
+        a.game_arguments.push("${unknown_placeholder}".into());
         assert_eq!(LaunchPlan::build(&profile(), &a, &account()), Err(LaunchError::UnknownPlaceholder));
     }
 
     #[test]
     fn requires_optional_microsoft_identity_for_its_placeholders() {
         let mut a = artifacts();
-        a.game_arguments.push("\${auth_xuid}".into());
+        a.game_arguments.push("${auth_xuid}".into());
         assert_eq!(LaunchPlan::build(&profile(), &a, &account()), Err(LaunchError::MissingPlaceholderValue));
 
         let signed_in = account().with_microsoft_identity("client-id".into(), "xuid".into()).unwrap();
@@ -475,12 +475,12 @@ mod tests {
     #[test]
     fn debug_output_redacts_access_tokens() {
         let session = account();
-        let session_debug = format!("{:?}", session);
+        let session_debug = alloc::format!("{:?}", session);
         assert!(session_debug.contains("[REDACTED]"));
         assert!(!session_debug.contains("secret-token"));
 
         let plan = LaunchPlan::build(&profile(), &artifacts(), &session).unwrap();
-        let plan_debug = format!("{:?}", plan);
+        let plan_debug = alloc::format!("{:?}", plan);
         assert!(plan_debug.contains("[REDACTED]"));
         assert!(!plan_debug.contains("secret-token"));
     }
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn rejects_malformed_placeholders() {
         let mut a = artifacts();
-        a.game_arguments.push("\${auth_uuid".into());
+        a.game_arguments.push("${auth_uuid".into());
         assert_eq!(LaunchPlan::build(&profile(), &a, &account()), Err(LaunchError::MalformedPlaceholder));
     }
 
