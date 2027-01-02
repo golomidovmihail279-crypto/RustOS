@@ -6,7 +6,6 @@
 extern crate alloc;
 
 mod framebuffer;
-#[cfg(feature = "ring3-smoke")]
 mod context;
 mod cpu;
 mod ata;
@@ -325,6 +324,23 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
     .unwrap_or_else(|| panic!("Could not allocate guarded kernel task stack"));
 
+    // Allocate two independent guarded stacks for the real cooperative
+    // kernel scheduler path. They are released after both test tasks exit.
+    let scheduler_stack_a =
+        match (physical_memory_offset, physical_allocator.as_mut(), kernel_vm.as_mut()) {
+            (Some(offset), Some(allocator), Some(manager)) =>
+                manager.allocate_kernel_stack(offset, allocator, 2).ok(),
+            _ => None,
+        }
+        .unwrap_or_else(|| panic!("Could not allocate first scheduler task stack"));
+    let scheduler_stack_b =
+        match (physical_memory_offset, physical_allocator.as_mut(), kernel_vm.as_mut()) {
+            (Some(offset), Some(allocator), Some(manager)) =>
+                manager.allocate_kernel_stack(offset, allocator, 2).ok(),
+            _ => None,
+        }
+        .unwrap_or_else(|| panic!("Could not allocate second scheduler task stack"));
+
     #[cfg(feature = "ring3-smoke")]
     let context_switch_stack =
         match (physical_memory_offset, physical_allocator.as_mut(), kernel_vm.as_mut()) {
@@ -384,6 +400,42 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
 
     interrupts::init(keyboard_ready, mouse_ready);
+
+    // Execute two real cooperative kernel tasks through the round-robin policy
+    // and assembly stack switcher. Both stacks remain guarded and are released
+    // only after the tasks have exited and can no longer be resumed.
+    let scheduler_report = context::run_cooperative_scheduler(
+        &scheduler_stack_a,
+        &scheduler_stack_b,
+        physical_offset,
+    )
+    .unwrap_or_else(|error| panic!("Cooperative kernel scheduler failed: {:?}", error));
+
+    if let Some(mut output) = serial() {
+        let _ = writeln!(
+            output,
+            "RUSTOS_SCHEDULER_READY dispatches={} completed={} runs={},{} steps={},{}",
+            scheduler_report.dispatches,
+            scheduler_report.tasks_completed,
+            scheduler_report.first_task_runs,
+            scheduler_report.second_task_runs,
+            scheduler_report.first_task_steps,
+            scheduler_report.second_task_steps
+        );
+    }
+
+    if let (Some(allocator), Some(manager)) =
+        (physical_allocator.as_mut(), kernel_vm.as_mut())
+    {
+        manager
+            .release_kernel_stack(physical_offset, allocator, scheduler_stack_a)
+            .unwrap_or_else(|error| panic!("Could not release first scheduler stack: {:?}", error));
+        manager
+            .release_kernel_stack(physical_offset, allocator, scheduler_stack_b)
+            .unwrap_or_else(|error| panic!("Could not release second scheduler stack: {:?}", error));
+    } else {
+        panic!("Could not access VM services to release scheduler task stacks");
+    }
 
     // Create a private lower-half page-table root while retaining the kernel's
     // code, active stack, heap, physical window, and VM mappings as supervisor-only.
