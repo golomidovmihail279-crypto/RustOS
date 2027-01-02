@@ -988,6 +988,115 @@ mod tests {
     }
 
     #[test]
+    fn creates_a_root_file_and_reads_back_its_contents() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"existing file");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut scratch = [0_u32; 4];
+
+        let created = fs
+            .create_file("NEW.TXT", b"new file contents", &mut scratch)
+            .unwrap();
+        assert_eq!(created.short_name(), b"NEW     TXT");
+        assert_eq!(created.first_cluster, 4);
+        assert_eq!(created.size, b"new file contents".len() as u32);
+
+        let mut output = [0_u8; 64];
+        let length = fs.read_file("NEW.TXT", &mut output).unwrap();
+        assert_eq!(&output[..length], b"new file contents");
+
+        let mut entries = [super::DirectoryEntry::empty(); 4];
+        let count = fs.list_directory("/", &mut entries).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(entries[1].short_name(), b"NEW     TXT");
+    }
+
+    #[test]
+    fn creates_a_multi_cluster_file_and_mirrors_its_fat_chain() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"existing file");
+        let input = [0x5A_u8; 600];
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut scratch = [0_u32; 4];
+
+        let created = fs.create_file("BIG.BIN", &input, &mut scratch).unwrap();
+        assert_eq!(created.first_cluster, 4);
+        assert_eq!(scratch[..2], [4, 5]);
+
+        let mut output = [0_u8; 600];
+        assert_eq!(fs.read_file("BIG.BIN", &mut output), Ok(600));
+        assert_eq!(output, input);
+
+        let mut primary = [0_u8; SECTOR_SIZE];
+        let mut secondary = [0_u8; SECTOR_SIZE];
+        BlockDevice::read_sector(fs.device, 32, &mut primary).unwrap();
+        BlockDevice::read_sector(fs.device, 632, &mut secondary).unwrap();
+        assert_eq!(read_u32(&primary, 16).unwrap() & 0x0FFF_FFFF, 5);
+        assert_eq!(read_u32(&primary, 20).unwrap() & 0x0FFF_FFFF, 0x0FFF_FFFF);
+        assert_eq!(read_u32(&secondary, 16).unwrap() & 0x0FFF_FFFF, 5);
+        assert_eq!(read_u32(&secondary, 20).unwrap() & 0x0FFF_FFFF, 0x0FFF_FFFF);
+    }
+
+    #[test]
+    fn refuses_to_replace_an_existing_file() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"keep existing contents");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut scratch = [0_u32; 2];
+
+        assert_eq!(
+            fs.create_file("HELLO.TXT", b"replacement", &mut scratch),
+            Err(FsError::AlreadyExists)
+        );
+        let mut output = [0_u8; 64];
+        let length = fs.read_file("HELLO.TXT", &mut output).unwrap();
+        assert_eq!(&output[..length], b"keep existing contents");
+    }
+
+    #[test]
+    fn rejects_insufficient_cluster_scratch_before_allocating() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"existing file");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let input = [0x71_u8; 600];
+        let mut scratch = [0_u32; 1];
+
+        assert_eq!(
+            fs.create_file("TOOBIG.BIN", &input, &mut scratch),
+            Err(FsError::BufferTooSmall)
+        );
+        assert_eq!(fs.read_fat_entry(4), Ok(0));
+        assert_eq!(fs.lookup("TOOBIG.BIN"), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn creates_an_empty_file_without_allocating_clusters() {
+        let mut disk = FakeDisk::new();
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut scratch = [];
+        let created = fs.create_file("EMPTY.TXT", b"", &mut scratch).unwrap();
+
+        assert_eq!(created.first_cluster, 0);
+        assert_eq!(created.size, 0);
+        let mut output = [0_u8; 1];
+        assert_eq!(fs.read_file("EMPTY.TXT", &mut output), Ok(0));
+        assert_eq!(fs.read_fat_entry(3), Ok(0));
+    }
+
+    #[test]
+    fn rejects_unsupported_long_file_names_before_writing() {
+        let mut disk = FakeDisk::new();
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut scratch = [0_u32; 2];
+
+        assert_eq!(
+            fs.create_file("a very long file name.txt", b"data", &mut scratch),
+            Err(FsError::UnsupportedName)
+        );
+        assert_eq!(fs.read_fat_entry(3), Ok(0));
+    }
+
+    #[test]
     fn mounts_a_valid_fat32_volume() {
         let mut disk = FakeDisk::new();
         let fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
