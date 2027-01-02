@@ -41,7 +41,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [ ] Add a register-preserving kernel entry stub that captures GPRs, builds the Raster syscall frame, invokes the dispatcher, and restores return registers
 - [ ] Connect syscall service callbacks to real process/thread/object tables, capabilities, and user-memory copy helpers
 - [x] Add an x86_64 cooperative kernel context-switch primitive that saves/restores callee-saved registers and RSP; verify repeated stack yields, canary integrity, and unmapped guards in the opt-in QEMU smoke test
-- [ ] Connect context switching to the round-robin task scheduler with owned task stacks, exit/reap trampolines, and pre-emption policy
+- [x] Connect the round-robin policy to real cooperative kernel contexts with two guarded stacks, repeated yields, task exit/reap, and QEMU verification
+- [ ] Add timer-driven pre-emption and interrupt-safe context switching
 - [ ] Generalize the one-off ring-3 probe into reusable process/thread entry contexts and per-thread kernel-stack/RSP0 switching
 - [ ] Add per-process address-space ownership/lifetime, SMP-safe page-table synchronization, and strict syscall validation
 - [ ] Audit every unsafe block and low-level CPU instruction; document its invariants
@@ -70,7 +71,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] PS/2 keyboard IRQ input with a bounded lock-free scancode queue
 - [x] Standard PS/2 pointing-device IRQ12 input with a bounded lock-free packet queue
 - [x] Basic allocation-free framebuffer text console with scrolling and PS/2 keyboard echo
-- [ ] Interactive command shell
+- [x] Initial interactive fixed-capacity diagnostic shell with bounded LS/CAT access to read-only FAT32
 - [x] Initial read-only PCI device discovery and hardware ID report
 - [x] PCI display-controller inventory with vendor/device IDs and QEMU smoke coverage
 
@@ -81,15 +82,16 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Map 64 physical frames into a dedicated virtual range and register a 256-KiB heap extension at boot; verify cross-region allocation and reuse in QEMU
 - [ ] Complete virtual-memory management: private address spaces, demand paging, and user mappings
 - [x] 512-byte block-device interface connected to the FAT32 reader
-- [x] Read-only no_std FAT32 parser core with 8.3 lookup and bounded file reads
+- [x] Read-only no_std FAT32 parser core with 8.3 lookup, bounded file reads, and bounded root/nested directory listing
 - [x] Read-only ATA PIO driver for primary IDE master/slave devices with bounded polling and LBA28 validation
-- [x] QEMU end-to-end test that reads an exact file from a second IDE-attached FAT32 disk
+- [x] QEMU end-to-end test that reads an exact file and enumerates its root-directory entry from a second IDE-attached FAT32 disk
 - [x] Primary MBR FAT32 partition probing and FAT32 superfloppy detection
 - [ ] Secondary IDE channels, AHCI, NVMe, SATA-native mode, GPT and extended partition support
 - [ ] FAT long-file-name support and broader filesystem validation
 - [ ] FAT32 writes and a crash-safe writable filesystem
 - [x] Fixed-capacity no_std round-robin task policy core (ready, running, blocked, exited, reap)
-- [ ] Kernel context switching, task stacks, and user/kernel address-space separation
+- [x] Cooperative kernel context switching with guarded task stacks, round-robin dispatch, and exit/reap verification in QEMU
+- [ ] Timer-driven pre-emption and user/kernel task address-space ownership
 - [ ] System call and IPC interfaces
 
 ## Milestone 3 — Laptop support
@@ -106,7 +108,7 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Basic PS/2 pointer, click handling, Start-menu/dock launchers, close control, and title-bar dragging
 - [x] Initial framebuffer desktop shell with Start menu, dock, taskbar, System Information, status windows, and basic pointer interaction
 - [ ] Functional file manager and mounted filesystems
-- [x] Fixed-capacity diagnostic shell (HELP, INFO, CPU, MEMORY, DEVICES/PCI, GPU, CLEAR, VERSION)
+- [x] Fixed-capacity diagnostic shell (HELP, INFO, CPU, MEMORY, DEVICES/PCI, GPU, LS, CAT, CLEAR, VERSION)
 - [x] Terminal window hosted by the framebuffer desktop
 - [ ] Full terminal with command execution and job control
 - [ ] Rust application format and system API
