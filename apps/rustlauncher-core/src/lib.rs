@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+pub mod metadata;
+
 use alloc::{format, string::{String, ToString}, vec::Vec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,11 +81,11 @@ pub struct LaunchArtifacts {
     pub version_type: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct AccountSession {
     pub username: String,
     pub uuid: String,
-    access_token: String,
+    access_token: Vec<u8>,
     client_id: Option<String>,
     xuid: Option<String>,
 }
@@ -96,7 +98,7 @@ impl AccountSession {
         if contains_control(&username) || contains_control(&uuid) || contains_control(&access_token) {
             return Err(LaunchError::InvalidAccountSession);
         }
-        Ok(Self { username, uuid, access_token, client_id: None, xuid: None })
+        Ok(Self { username, uuid, access_token: access_token.into_bytes(), client_id: None, xuid: None })
     }
 
     /// Adds Microsoft identity fields when the authentication provider returns them.
@@ -112,6 +114,13 @@ impl AccountSession {
         self.client_id = Some(client_id);
         self.xuid = Some(xuid);
         Ok(self)
+    }
+}
+
+impl Drop for AccountSession {
+    fn drop(&mut self) {
+        // Clear the owned token bytes before releasing their allocation.
+        self.access_token.fill(0);
     }
 }
 
@@ -183,7 +192,7 @@ impl ArgumentContext<'_> {
             "assets_root" => Some(&self.artifacts.assets_directory),
             "assets_index_name" => Some(&self.artifacts.asset_index),
             "auth_uuid" => Some(&self.account.uuid),
-            "auth_access_token" => Some(&self.account.access_token),
+            "auth_access_token" => core::str::from_utf8(&self.account.access_token).ok(),
             "user_type" => Some("msa"),
             "version_type" => Some(&self.artifacts.version_type),
             "natives_directory" => Some(&self.artifacts.natives_directory),
@@ -441,6 +450,141 @@ pub fn verify_downloaded_artifact<V: ArtifactIntegrityProvider>(
 }
 
 /// Validates all planned destinations and rejects duplicate output paths.
+/// Incremental SHA-1 implementation used only to verify Minecraft artifacts
+/// against hashes published in version and asset metadata. SHA-1 is not used
+/// for passwords, signatures, or any security-sensitive authentication.
+#[derive(Clone, Debug)]
+pub struct Sha1 {
+    state: [u32; 5],
+    buffer: [u8; 64],
+    buffer_len: usize,
+    total_bytes: u64,
+}
+
+impl Sha1 {
+    pub const fn new() -> Self {
+        Self {
+            state: [
+                0x67452301,
+                0xEFCDAB89,
+                0x98BADCFE,
+                0x10325476,
+                0xC3D2E1F0,
+            ],
+            buffer: [0; 64],
+            buffer_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut input: &[u8]) {
+        self.total_bytes = self.total_bytes.wrapping_add(input.len() as u64);
+
+        if self.buffer_len != 0 {
+            let available = 64 - self.buffer_len;
+            let copied = available.min(input.len());
+            self.buffer[self.buffer_len..self.buffer_len + copied]
+                .copy_from_slice(&input[..copied]);
+            self.buffer_len += copied;
+            input = &input[copied..];
+
+            if self.buffer_len == 64 {
+                let block = self.buffer;
+                self.compress(&block);
+                self.buffer_len = 0;
+            }
+        }
+
+        while input.len() >= 64 {
+            let (block, remainder) = input.split_at(64);
+            let mut fixed = [0_u8; 64];
+            fixed.copy_from_slice(block);
+            self.compress(&fixed);
+            input = remainder;
+        }
+
+        if !input.is_empty() {
+            self.buffer[..input.len()].copy_from_slice(input);
+            self.buffer_len = input.len();
+        }
+    }
+
+    pub fn finalize(mut self) -> [u8; 20] {
+        let bit_length = self.total_bytes.wrapping_mul(8);
+        self.buffer[self.buffer_len] = 0x80;
+        self.buffer_len += 1;
+
+        if self.buffer_len > 56 {
+            self.buffer[self.buffer_len..].fill(0);
+            let block = self.buffer;
+            self.compress(&block);
+            self.buffer = [0; 64];
+            self.buffer_len = 0;
+        }
+
+        self.buffer[self.buffer_len..56].fill(0);
+        self.buffer[56..64].copy_from_slice(&bit_length.to_be_bytes());
+        let block = self.buffer;
+        self.compress(&block);
+
+        let mut digest = [0_u8; 20];
+        for (index, word) in self.state.iter().enumerate() {
+            digest[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        digest
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut words = [0_u32; 80];
+        for (index, chunk) in block.chunks_exact(4).enumerate() {
+            words[index] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for index in 16..80 {
+            words[index] = (words[index - 3]
+                ^ words[index - 8]
+                ^ words[index - 14]
+                ^ words[index - 16])
+                .rotate_left(1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e] = self.state;
+        for (index, word) in words.iter().enumerate() {
+            let (function, constant) = match index {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let temporary = a.rotate_left(5)
+                .wrapping_add(function)
+                .wrapping_add(e)
+                .wrapping_add(constant)
+                .wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temporary;
+        }
+
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+    }
+}
+
+impl Default for Sha1 {
+    fn default() -> Self { Self::new() }
+}
+
+pub fn sha1_digest(input: &[u8]) -> [u8; 20] {
+    let mut hasher = Sha1::new();
+    hasher.update(input);
+    hasher.finalize()
+}
+
 pub fn validate_download_plan(
     artifacts: &[DownloadArtifact],
     trusted_hosts: &[&str],
@@ -624,6 +768,35 @@ mod tests {
         let mut p = profile();
         p.java_executable = "/runtime/java\nmalicious".into();
         assert_eq!(p.validate(), Err(ProfileError::InvalidPath));
+    }
+
+    #[test]
+    fn sha1_matches_standard_empty_and_abc_vectors() {
+        assert_eq!(
+            sha1_digest(b""),
+            [
+                0xda,0x39,0xa3,0xee,0x5e,0x6b,0x4b,0x0d,0x32,0x55,
+                0xbf,0xef,0x95,0x60,0x18,0x90,0xaf,0xd8,0x07,0x09,
+            ],
+        );
+        assert_eq!(
+            sha1_digest(b"abc"),
+            [
+                0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,
+                0x25,0x71,0x78,0x50,0xc2,0x6c,0x9c,0xd0,0xd8,0x9d,
+            ],
+        );
+    }
+
+    #[test]
+    fn incremental_sha1_matches_single_buffer_hashing() {
+        let data = b"The quick brown fox jumps over the lazy dog";
+        let expected = sha1_digest(data);
+        let mut hasher = Sha1::new();
+        hasher.update(&data[..9]);
+        hasher.update(&data[9..27]);
+        hasher.update(&data[27..]);
+        assert_eq!(hasher.finalize(), expected);
     }
 
     fn download(path: &str, url: &str) -> DownloadArtifact {
