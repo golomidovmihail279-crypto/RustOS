@@ -1,6 +1,6 @@
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
-use rustos_task_core::Scheduler;
+use rustos_task_core::{Scheduler, TaskId, TaskState};
 
 use crate::vm::KernelStack;
 
@@ -189,6 +189,38 @@ pub struct SchedulerReport {
     pub first_task_steps: u64,
     pub second_task_steps: u64,
 }
+
+const TIMER_PREEMPTION_TASKS: usize = 2;
+const TIMER_PREEMPTION_DURATION_TICKS: u64 = 12;
+
+/// Results from the real PIT-driven kernel-task preemption probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimerPreemptionReport {
+    pub elapsed_ticks: u64,
+    pub task_switches: u64,
+    pub tasks_completed: u64,
+    pub first_task_runs: u64,
+    pub second_task_runs: u64,
+    pub first_task_progress: u64,
+    pub second_task_progress: u64,
+}
+
+struct TimerPreemptionState {
+    scheduler: Scheduler<TIMER_PREEMPTION_TASKS>,
+    main: Context,
+    workers: [Context; TIMER_PREEMPTION_TASKS],
+    task_ids: [TaskId; TIMER_PREEMPTION_TASKS],
+    done: [AtomicBool; TIMER_PREEMPTION_TASKS],
+    progress: [AtomicU64; TIMER_PREEMPTION_TASKS],
+    task_switches: AtomicU64,
+    tasks_completed: u64,
+    start_tick: u64,
+    finished: bool,
+    failed: bool,
+}
+
+static TIMER_PREEMPTION_STATE: AtomicPtr<TimerPreemptionState> =
+    AtomicPtr::new(ptr::null_mut());
 
 /// Runs a three-yield QEMU probe on an independently allocated guarded stack.
 ///
@@ -436,6 +468,291 @@ extern "C" fn cooperative_worker_zero() -> ! {
 
 extern "C" fn cooperative_worker_one() -> ! {
     cooperative_worker(1)
+}
+
+/// Runs two busy kernel tasks and lets the PIT timer pre-empt them.
+///
+/// The caller must have initialized the legacy PIT and PIC and must enter with
+/// interrupts enabled. The function temporarily disables interrupts while it
+/// publishes its state, then starts the first task with IF set in its initial
+/// RFLAGS frame. The final timer interrupt switches back to the suspended boot
+/// context with IF clear; this function restores interrupts before returning.
+pub fn run_timer_preemption_test(
+    first_stack: &KernelStack,
+    second_stack: &KernelStack,
+    physical_memory_offset: u64,
+) -> Result<TimerPreemptionReport, ContextError> {
+    if !TIMER_PREEMPTION_STATE.load(Ordering::Acquire).is_null() {
+        return Err(ContextError::SchedulerFailed);
+    }
+
+    for stack in [first_stack, second_stack] {
+        if !stack.canary_intact() {
+            return Err(ContextError::StackCanaryDamaged);
+        }
+        if !stack.guards_unmapped(physical_memory_offset) {
+            return Err(ContextError::StackGuardMapped);
+        }
+    }
+
+    x86_64::instructions::interrupts::disable();
+
+    let run_result = (|| {
+        let mut scheduler = Scheduler::<TIMER_PREEMPTION_TASKS>::new();
+        let first_id = scheduler
+            .spawn()
+            .map_err(|_| ContextError::SchedulerFailed)?;
+        let second_id = scheduler
+            .spawn()
+            .map_err(|_| ContextError::SchedulerFailed)?;
+
+        // SAFETY: both stacks are mapped supervisor-writable regions owned by
+        // the VM manager; they remain live until this function has returned.
+        let workers = unsafe {
+            [
+                Context::on_stack(
+                    first_stack.base(),
+                    first_stack.top(),
+                    timer_preemption_worker_zero,
+                    context_return_trap,
+                )?,
+                Context::on_stack(
+                    second_stack.base(),
+                    second_stack.top(),
+                    timer_preemption_worker_one,
+                    context_return_trap,
+                )?,
+            ]
+        };
+
+        let mut state = TimerPreemptionState {
+            scheduler,
+            main: Context::empty(),
+            workers,
+            task_ids: [first_id, second_id],
+            done: [AtomicBool::new(false), AtomicBool::new(false)],
+            progress: [AtomicU64::new(0), AtomicU64::new(0)],
+            task_switches: AtomicU64::new(0),
+            tasks_completed: 0,
+            start_tick: crate::interrupts::ticks(),
+            finished: false,
+            failed: false,
+        };
+
+        let first_selected = state
+            .scheduler
+            .schedule_next()
+            .ok_or(ContextError::SchedulerFailed)?;
+        if first_selected != first_id {
+            return Err(ContextError::SchedulerFailed);
+        }
+
+        let state_pointer = ptr::addr_of_mut!(state);
+        TIMER_PREEMPTION_STATE.store(state_pointer, Ordering::Release);
+
+        let main_pointer = ptr::addr_of_mut!((*state_pointer).main);
+        let first_worker_pointer = ptr::addr_of!((*state_pointer).workers[0]);
+
+        // SAFETY: the state and both contexts remain on this suspended boot
+        // stack; the timer handler is the only code that mutates the scheduler.
+        unsafe { switch_raw(main_pointer, first_worker_pointer)? };
+
+        // This line executes only after the PIT handler has marked both tasks
+        // exited and switched back to the saved boot context.
+        if !state.finished
+            || state.failed
+            || state.tasks_completed != TIMER_PREEMPTION_TASKS as u64
+        {
+            return Err(ContextError::SchedulerFailed);
+        }
+
+        let first = state
+            .scheduler
+            .snapshot(first_id)
+            .map_err(|_| ContextError::SchedulerFailed)?;
+        let second = state
+            .scheduler
+            .snapshot(second_id)
+            .map_err(|_| ContextError::SchedulerFailed)?;
+        let first_progress = state.progress[0].load(Ordering::Acquire);
+        let second_progress = state.progress[1].load(Ordering::Acquire);
+        let switches = state.task_switches.load(Ordering::Acquire);
+        let elapsed = crate::interrupts::ticks().saturating_sub(state.start_tick);
+
+        if first.state != TaskState::Exited
+            || second.state != TaskState::Exited
+            || !state.done[0].load(Ordering::Acquire)
+            || !state.done[1].load(Ordering::Acquire)
+            || first_progress == 0
+            || second_progress == 0
+            || switches < 8
+            || elapsed < TIMER_PREEMPTION_DURATION_TICKS
+        {
+            return Err(ContextError::SchedulerFailed);
+        }
+
+        let report = TimerPreemptionReport {
+            elapsed_ticks: elapsed,
+            task_switches: switches,
+            tasks_completed: state.tasks_completed,
+            first_task_runs: first.run_count,
+            second_task_runs: second.run_count,
+            first_task_progress: first_progress,
+            second_task_progress: second_progress,
+        };
+
+        state.scheduler
+            .reap(first_id)
+            .map_err(|_| ContextError::SchedulerFailed)?;
+        state.scheduler
+            .reap(second_id)
+            .map_err(|_| ContextError::SchedulerFailed)?;
+        if state.scheduler.occupied_count() != 0 || state.scheduler.current().is_some() {
+            return Err(ContextError::SchedulerFailed);
+        }
+
+        if !first_stack.canary_intact()
+            || !second_stack.canary_intact()
+            || !first_stack.guards_unmapped(physical_memory_offset)
+            || !second_stack.guards_unmapped(physical_memory_offset)
+        {
+            return Err(ContextError::StackCanaryDamaged);
+        }
+
+        Ok(report)
+    })();
+
+    TIMER_PREEMPTION_STATE.store(ptr::null_mut(), Ordering::Release);
+    x86_64::instructions::interrupts::enable();
+    run_result
+}
+
+/// Called by the PIT handler after acknowledging IRQ0.
+///
+/// A task's saved RSP points into its interrupted timer-handler stack. When
+/// selected again, it resumes after the switch call and eventually returns
+/// through the original IRETQ frame to the instruction it was running.
+pub fn on_timer_interrupt() {
+    let state_pointer = TIMER_PREEMPTION_STATE.load(Ordering::Acquire);
+    if state_pointer.is_null() {
+        return;
+    }
+
+    // Work out the next switch using a short-lived exclusive borrow. The borrow
+    // ends before the stack switch; another task's timer handler may then use
+    // the same scheduler state on this single-CPU kernel.
+    let decision = unsafe {
+        let state = &mut *state_pointer;
+        if state.finished {
+            return;
+        }
+
+        let Some(current_id) = state.scheduler.current() else {
+            state.failed = true;
+            return;
+        };
+        let Some(current_index) = state.task_ids.iter().position(|id| *id == current_id) else {
+            state.failed = true;
+            return;
+        };
+
+        if state.done[current_index].load(Ordering::Acquire) {
+            if state.scheduler.exit_current().is_err() {
+                state.failed = true;
+                return;
+            }
+            state.tasks_completed = state.tasks_completed.saturating_add(1);
+        }
+
+        match state.scheduler.schedule_next() {
+            Some(next_id) => {
+                let Some(next_index) = state.task_ids.iter().position(|id| *id == next_id) else {
+                    state.failed = true;
+                    return;
+                };
+                if current_index == next_index {
+                    None
+                } else {
+                    state.task_switches.fetch_add(1, Ordering::Relaxed);
+                    Some((
+                        ptr::addr_of_mut!(state.workers[current_index]),
+                        ptr::addr_of!(state.workers[next_index]),
+                        false,
+                    ))
+                }
+            }
+            None => {
+                if state.tasks_completed != TIMER_PREEMPTION_TASKS as u64 {
+                    state.failed = true;
+                    return;
+                }
+                state.finished = true;
+                Some((
+                    ptr::addr_of_mut!(state.workers[current_index]),
+                    ptr::addr_of!(state.main),
+                    true,
+                ))
+            }
+        }
+    };
+
+    let Some((from, to, returning_to_main)) = decision else {
+        return;
+    };
+
+    if returning_to_main {
+        // Disable further scheduler callbacks before restoring the boot stack.
+        TIMER_PREEMPTION_STATE.store(ptr::null_mut(), Ordering::Release);
+    }
+
+    // SAFETY: both context pointers refer to live fields in the suspended state
+    // object. The state object remains alive until the main context resumes.
+    if unsafe { switch_raw(from, to) }.is_err() {
+        if !returning_to_main {
+            unsafe { (*state_pointer).failed = true; }
+        } else {
+            context_return_trap();
+        }
+    }
+}
+
+fn timer_preemption_worker(index: usize) -> ! {
+    let state_pointer = TIMER_PREEMPTION_STATE.load(Ordering::Acquire);
+    if state_pointer.is_null() {
+        context_return_trap();
+    }
+
+    let deadline = unsafe {
+        (*state_pointer)
+            .start_tick
+            .saturating_add(TIMER_PREEMPTION_DURATION_TICKS)
+    };
+
+    loop {
+        if crate::interrupts::ticks() >= deadline {
+            // The task stops doing work but remains on its guarded stack until
+            // the next PIT interrupt retires it and selects another task.
+            unsafe {
+                (*state_pointer).done[index].store(true, Ordering::Release);
+            }
+            loop {
+                x86_64::instructions::hlt();
+            }
+        }
+
+        unsafe {
+            (*state_pointer).progress[index].fetch_add(1, Ordering::Relaxed);
+        }
+        core::hint::spin_loop();
+    }
+}
+
+extern "C" fn timer_preemption_worker_zero() -> ! {
+    timer_preemption_worker(0)
+}
+
+extern "C" fn timer_preemption_worker_one() -> ! {
+    timer_preemption_worker(1)
 }
 
 fn clear_context_pointers() {
