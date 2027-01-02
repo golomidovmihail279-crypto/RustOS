@@ -161,9 +161,9 @@ impl<'a> Parser<'a> {
             while self.peek().is_some_and(|b| b.is_ascii_digit()) { self.cursor += 1; }
             if self.cursor == digits { return Err(JsonError::InvalidNumber); }
         }
-        if self.peek().is_some_and(|b| *b == b'e' || *b == b'E') {
+        if self.peek().is_some_and(|b| b == b'e' || b == b'E') {
             self.cursor += 1;
-            if self.peek().is_some_and(|b| *b == b'+' || *b == b'-') { self.cursor += 1; }
+            if self.peek().is_some_and(|b| b == b'+' || b == b'-') { self.cursor += 1; }
             let digits = self.cursor;
             while self.peek().is_some_and(|b| b.is_ascii_digit()) { self.cursor += 1; }
             if self.cursor == digits { return Err(JsonError::InvalidNumber); }
@@ -498,7 +498,7 @@ mod tests {
         let json = r#"{
             "id":"1.8.9",
             "mainClass":"net.minecraft.client.main.Main",
-            "minecraftArguments":"--username Player --gameDir \\"save folder\\"",
+            "minecraftArguments":"--username Player --gameDir \"save folder\"",
             "downloads":{"client":{"url":"https://launcher.mojang.com/client.jar","sha1":"0123456789abcdef0123456789abcdef01234567","size":9}}
         }"#;
         let parsed = parse_version_metadata(json).unwrap();
