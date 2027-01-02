@@ -22,3 +22,4 @@ rustos-heap-core = { path = "../apps/heap-core" }
 rustos-fat32-core = { path = "../apps/fs-core" }
 rustos-task-core = { path = "../apps/task-core" }
 rustos-framebuffer-core = { path = "../apps/framebuffer-core" }
+rustos-acpi-core = { path = "../apps/acpi-core" }

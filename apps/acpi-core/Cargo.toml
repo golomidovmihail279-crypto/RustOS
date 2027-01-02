@@ -1,0 +1,11 @@
+[package]
+name = "rustos-acpi-core"
+version = "0.1.0"
+edition = "2024"
+description = "Bounded no_std ACPI table validation and discovery primitives for RustOS"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
