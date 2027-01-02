@@ -1,0 +1,9 @@
+[package]
+name = "rustos-rustlauncher-core"
+version = "0.1.0"
+edition = "2024"
+description = "A no_std launcher planning core for native RustOS Minecraft launching"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
