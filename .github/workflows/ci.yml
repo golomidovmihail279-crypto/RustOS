@@ -38,7 +38,7 @@ jobs:
               -o Acquire::http::Timeout=20 \
               -o Acquire::https::Timeout=20 \
               -o Acquire::Retries=2
-            sudo timeout 240s apt-get install --yes \
+            sudo timeout 240s apt-get install --yes --no-install-recommends \
               -o Acquire::http::Timeout=20 \
               -o Acquire::https::Timeout=20 \
               -o Acquire::Retries=2 \
