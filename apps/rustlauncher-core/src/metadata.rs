@@ -917,6 +917,39 @@ mod tests {    #[test]
     }
 
     #[test]
+    fn parses_asset_index_and_builds_deduplicated_content_addressed_downloads() {
+        let json = r#"{
+            "virtual":true,
+            "map_to_resources":true,
+            "objects":{
+                "minecraft/sounds/ambient/cave/cave1.ogg":{"hash":"0123456789abcdef0123456789abcdef01234567","size":12},
+                "minecraft/sounds/ambient/cave/cave2.ogg":{"hash":"0123456789abcdef0123456789abcdef01234567","size":12},
+                "minecraft/lang/en_us.json":{"hash":"89abcdef0123456789abcdef0123456789abcdef","size":100}
+            }
+        }"#;
+        let index = parse_asset_index(json).unwrap();
+        assert_eq!(index.objects.len(), 3);
+        assert_eq!(index.total_size, 124);
+        assert!(index.virtual_assets);
+        assert!(index.map_to_resources);
+        assert_eq!(
+            index.objects[0].artifact.relative_path,
+            "assets/objects/01/0123456789abcdef0123456789abcdef01234567",
+        );
+        let downloads = index.download_plan(&["resources.download.minecraft.net"]).unwrap();
+        assert_eq!(downloads.len(), 2);
+    }
+
+    #[test]
+    fn rejects_invalid_asset_hashes_and_missing_sizes() {
+        let invalid_hash = r#"{"objects":{"bad":{"hash":"xyz","size":1}}}"#;
+        assert_eq!(parse_asset_index(invalid_hash), Err(AssetIndexError::InvalidHash));
+
+        let missing_size = r#"{"objects":{"bad":{"hash":"0123456789abcdef0123456789abcdef01234567"}}}"#;
+        assert_eq!(parse_asset_index(missing_size), Err(AssetIndexError::InvalidSize));
+    }
+
+    #[test]
     fn preserves_conditional_argument_objects_for_platform_rule_evaluation() {
         let json = r#"{
             "id":"1.20.1",
