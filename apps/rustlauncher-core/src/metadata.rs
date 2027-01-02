@@ -602,7 +602,7 @@ mod tests {
         let json = r#"[
             {"rules":[{"action":"allow","os":{"name":"windows"}}],"value":"--win"},
             {"rules":[{"action":"allow","os":{"name":"linux"}}],"value":["--linux","enabled"]},
-            {"rules":[{"action":"allow"} ,{"action":"disallow","os":{"name":"linux","arch":"arm64"}}],"value":"--blocked"}
+            {"rules":[{"action":"allow"} ,{"action":"disallow","os":{"name":"linux","arch":"x86_64"}}],"value":"--blocked"}
         ]"#;
         let entries = parse_json(json).unwrap();
         let values = evaluate_argument_entries(entries.as_array().unwrap(), &linux_platform()).unwrap();
