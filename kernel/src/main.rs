@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod framebuffer;
+mod acpi;
 mod context;
 mod cpu;
 mod ata;
@@ -126,6 +127,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         .map(|allocator| allocator.available_frame_count());
 
     let physical_memory_offset = boot_info.physical_memory_offset.into_option();
+
+    // ACPI discovery is read-only. The parser validates the RSDP, root table,
+    // FADT checksum and MADT records before exposing any chipset information.
+    // It does not enable APIC mode or touch firmware power-management registers.
+    let acpi_info = physical_memory_offset
+        .and_then(|offset| acpi::discover(offset, &physical_regions).ok());
+
     let paging_ready = match (physical_memory_offset, physical_allocator.as_mut()) {
         (Some(offset), Some(allocator)) => paging::initialize(offset, allocator).is_ok(),
         _ => false,
@@ -769,6 +777,34 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             security_features.smap
         );
         let _ = writeln!(output, "RUSTOS_SECURITY_READY");
+        if let Some(info) = acpi_info {
+            let (madt_present, lapic_count, ioapic_count, override_count) =
+                match info.madt {
+                    Some(summary) => (
+                        true,
+                        summary.local_apic_count,
+                        summary.io_apic_count,
+                        summary.interrupt_override_count,
+                    ),
+                    None => (false, 0, 0, 0),
+                };
+            let _ = writeln!(
+                output,
+                "RUSTOS_ACPI_READY revision={} root={} entries={} valid_tables={} invalid_tables={} fadt={} madt={} lapic={} ioapic={} overrides={}",
+                info.revision,
+                info.root_name(),
+                info.root_entry_count,
+                info.valid_table_count,
+                info.invalid_table_count,
+                info.fadt_address.is_some(),
+                madt_present,
+                lapic_count,
+                ioapic_count,
+                override_count
+            );
+        } else {
+            let _ = writeln!(output, "RUSTOS_ACPI_UNAVAILABLE");
+        }
         let _ = writeln!(output, "ATA PIO primary channel: {} device(s)", ata_device_count);
         let _ = writeln!(output, "RUSTOS_ATA_READY devices={}", ata_device_count);
         let _ = writeln!(
