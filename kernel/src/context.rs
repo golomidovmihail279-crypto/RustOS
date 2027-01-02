@@ -6,8 +6,9 @@ use crate::vm::KernelStack;
 
 /// A suspended x86_64 kernel execution context.
 ///
-/// The stack pointer addresses the saved callee-saved register frame consumed
-/// by rustos_context_switch. Contexts are single-CPU cooperative state only.
+/// The stack pointer addresses the saved callee-saved register and RFLAGS frame
+/// consumed by rustos_context_switch. Contexts are single-CPU; the same primitive
+/// is used for cooperative yields and timer-interrupt preemption.
 #[repr(C)]
 pub struct Context {
     stack_pointer: u64,
@@ -21,8 +22,8 @@ impl Context {
 
     /// Builds the initial register frame at the top of a mapped kernel stack.
     ///
-    /// The frame contains the six System V callee-saved registers, an initial
-    /// entry point, and a fail-stop return address. The low stack canary is
+    /// The frame contains the six System V callee-saved registers, initial RFLAGS
+    /// (reserved bit 1 and IF enabled), an entry point, and a fail-stop return address. The low stack canary is
     /// preserved by requiring the frame to remain above stack_start + 8.
     ///
     /// # Safety
@@ -41,8 +42,9 @@ impl Context {
             return Err(ContextError::StackTopUnaligned);
         }
 
-        // Six saved registers, one entry address, and one return trap.
-        const FRAME_BYTES: u64 = 8 * core::mem::size_of::<u64>() as u64;
+        // Six saved registers, initial RFLAGS, entry address, and return trap.
+        const FRAME_WORDS: u64 = 9;
+        const FRAME_BYTES: u64 = FRAME_WORDS * core::mem::size_of::<u64>() as u64;
         let frame_start = stack_top
             .checked_sub(FRAME_BYTES)
             .ok_or(ContextError::StackTooSmall)?;
@@ -55,7 +57,7 @@ impl Context {
 
         let words = frame_start as *mut u64;
         // The switch routine restores registers in this exact order:
-        // r15, r14, r13, r12, rbp, rbx, then RET to the entry point.
+        // r15, r14, r13, r12, rbp, rbx, RFLAGS, then RET to the entry point.
         unsafe {
             ptr::write(words.add(0), 0);
             ptr::write(words.add(1), 0);
@@ -63,8 +65,11 @@ impl Context {
             ptr::write(words.add(3), 0);
             ptr::write(words.add(4), 0);
             ptr::write(words.add(5), 0);
-            ptr::write(words.add(6), entry as usize as u64);
-            ptr::write(words.add(7), return_trap as usize as u64);
+            // Start a new kernel task with the reserved RFLAGS bit and IF set.
+            // Restored preempted contexts instead carry the flags saved by pushfq.
+            ptr::write(words.add(6), 0x202);
+            ptr::write(words.add(7), entry as usize as u64);
+            ptr::write(words.add(8), return_trap as usize as u64);
         }
 
         Ok(Self {
@@ -133,6 +138,9 @@ unsafe extern "C" {
 core::arch::global_asm!(
     ".global rustos_context_switch",
     "rustos_context_switch:",
+    // Save EFLAGS as well as the callee-saved registers. Timer interrupts
+    // switch away with IF clear; a new task starts with IF set in its frame.
+    "pushfq",
     "push rbx",
     "push rbp",
     "push r12",
@@ -147,6 +155,7 @@ core::arch::global_asm!(
     "pop r12",
     "pop rbp",
     "pop rbx",
+    "popfq",
     "ret",
 );
 
