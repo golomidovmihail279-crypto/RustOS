@@ -1,0 +1,528 @@
+//! Bounded JSON and Minecraft version-manifest parsing for RustLauncher.
+//!
+//! This module deliberately has no networking or filesystem side effects. It
+//! only turns untrusted manifest bytes into validated data structures.
+
+extern crate alloc;
+
+use alloc::{format, string::{String, ToString}, vec::Vec};
+
+use crate::{tokenize_legacy_game_arguments, DownloadArtifact, LegacyArgumentError};
+
+pub const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DEPTH: usize = 64;
+const MAX_CONTAINER_ITEMS: usize = 100_000;
+const MAX_STRING_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Number(String),
+    String(String),
+    Array(Vec<JsonValue>),
+    Object(Vec<(String, JsonValue)>),
+}
+
+impl JsonValue {
+    pub fn as_str(&self) -> Option<&str> {
+        match self { Self::String(value) => Some(value), _ => None }
+    }
+
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::Number(value) => value.parse::<u64>().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn as_array(&self) -> Option<&[JsonValue]> {
+        match self { Self::Array(values) => Some(values), _ => None }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+        match self {
+            Self::Object(entries) => entries.iter()
+                .find(|(candidate, _)| candidate == key)
+                .map(|(_, value)| value),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonError {
+    InputTooLarge,
+    UnexpectedEnd,
+    UnexpectedToken,
+    InvalidUtf8,
+    InvalidEscape,
+    InvalidUnicode,
+    InvalidNumber,
+    TrailingData,
+    DuplicateKey,
+    DepthLimitExceeded,
+    ItemLimitExceeded,
+    StringLimitExceeded,
+}
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    cursor: usize,
+    items: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self { bytes: input.as_bytes(), cursor: 0, items: 0 }
+    }
+
+    fn parse(mut self) -> Result<JsonValue, JsonError> {
+        let value = self.value(0)?;
+        self.whitespace();
+        if self.cursor != self.bytes.len() { return Err(JsonError::TrailingData); }
+        Ok(value)
+    }
+
+    fn value(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
+        if depth > MAX_DEPTH { return Err(JsonError::DepthLimitExceeded); }
+        self.whitespace();
+        match self.peek().ok_or(JsonError::UnexpectedEnd)? {
+            b'n' => { self.keyword(b"null")?; Ok(JsonValue::Null) }
+            b't' => { self.keyword(b"true")?; Ok(JsonValue::Bool(true)) }
+            b'f' => { self.keyword(b"false")?; Ok(JsonValue::Bool(false)) }
+            b'"' => Ok(JsonValue::String(self.string()?)),
+            b'[' => self.array(depth + 1),
+            b'{' => self.object(depth + 1),
+            b'-' | b'0'..=b'9' => self.number(),
+            _ => Err(JsonError::UnexpectedToken),
+        }
+    }
+
+    fn array(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
+        self.expect(b'[')?;
+        self.whitespace();
+        let mut values = Vec::new();
+        if self.consume(b']') { return Ok(JsonValue::Array(values)); }
+
+        loop {
+            self.add_item()?;
+            values.push(self.value(depth)?);
+            self.whitespace();
+            if self.consume(b']') { break; }
+            self.expect(b',')?;
+        }
+        Ok(JsonValue::Array(values))
+    }
+
+    fn object(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
+        self.expect(b'{')?;
+        self.whitespace();
+        let mut entries: Vec<(String, JsonValue)> = Vec::new();
+        if self.consume(b'}') { return Ok(JsonValue::Object(entries)); }
+
+        loop {
+            self.whitespace();
+            if self.peek() != Some(b'"') { return Err(JsonError::UnexpectedToken); }
+            let key = self.string()?;
+            if entries.iter().any(|(existing, _)| existing == &key) {
+                return Err(JsonError::DuplicateKey);
+            }
+            self.whitespace();
+            self.expect(b':')?;
+            self.add_item()?;
+            let value = self.value(depth)?;
+            entries.push((key, value));
+            self.whitespace();
+            if self.consume(b'}') { break; }
+            self.expect(b',')?;
+        }
+        Ok(JsonValue::Object(entries))
+    }
+
+    fn number(&mut self) -> Result<JsonValue, JsonError> {
+        let start = self.cursor;
+        self.consume(b'-');
+        match self.peek() {
+            Some(b'0') => {
+                self.cursor += 1;
+                if self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    return Err(JsonError::InvalidNumber);
+                }
+            }
+            Some(b'1'..=b'9') => {
+                self.cursor += 1;
+                while self.peek().is_some_and(|b| b.is_ascii_digit()) { self.cursor += 1; }
+            }
+            _ => return Err(JsonError::InvalidNumber),
+        }
+        if self.consume(b'.') {
+            let digits = self.cursor;
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) { self.cursor += 1; }
+            if self.cursor == digits { return Err(JsonError::InvalidNumber); }
+        }
+        if self.peek().is_some_and(|b| *b == b'e' || *b == b'E') {
+            self.cursor += 1;
+            if self.peek().is_some_and(|b| *b == b'+' || *b == b'-') { self.cursor += 1; }
+            let digits = self.cursor;
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) { self.cursor += 1; }
+            if self.cursor == digits { return Err(JsonError::InvalidNumber); }
+        }
+        let raw = core::str::from_utf8(&self.bytes[start..self.cursor])
+            .map_err(|_| JsonError::InvalidUtf8)?;
+        Ok(JsonValue::Number(raw.to_string()))
+    }
+
+    fn string(&mut self) -> Result<String, JsonError> {
+        self.expect(b'"')?;
+        let mut output = String::new();
+
+        loop {
+            let byte = self.peek().ok_or(JsonError::UnexpectedEnd)?;
+            match byte {
+                b'"' => {
+                    self.cursor += 1;
+                    if output.len() > MAX_STRING_BYTES { return Err(JsonError::StringLimitExceeded); }
+                    return Ok(output);
+                }
+                b'\\' => {
+                    self.cursor += 1;
+                    let escape = self.peek().ok_or(JsonError::UnexpectedEnd)?;
+                    self.cursor += 1;
+                    match escape {
+                        b'"' => output.push('"'),
+                        b'\\' => output.push('\\'),
+                        b'/' => output.push('/'),
+                        b'b' => output.push('\u{0008}'),
+                        b'f' => output.push('\u{000c}'),
+                        b'n' => output.push('\n'),
+                        b'r' => output.push('\r'),
+                        b't' => output.push('\t'),
+                        b'u' => {
+                            let first = self.hex_quad()?;
+                            let scalar = if (0xD800..=0xDBFF).contains(&first) {
+                                if !self.consume(b'\\') || !self.consume(b'u') {
+                                    return Err(JsonError::InvalidUnicode);
+                                }
+                                let second = self.hex_quad()?;
+                                if !(0xDC00..=0xDFFF).contains(&second) {
+                                    return Err(JsonError::InvalidUnicode);
+                                }
+                                0x10000 + (((first as u32 - 0xD800) << 10)
+                                    | (second as u32 - 0xDC00))
+                            } else if (0xDC00..=0xDFFF).contains(&first) {
+                                return Err(JsonError::InvalidUnicode);
+                            } else {
+                                first as u32
+                            };
+                            output.push(char::from_u32(scalar).ok_or(JsonError::InvalidUnicode)?);
+                        }
+                        _ => return Err(JsonError::InvalidEscape),
+                    }
+                }
+                0x00..=0x1F => return Err(JsonError::UnexpectedToken),
+                0x20..=0x7F => {
+                    output.push(byte as char);
+                    self.cursor += 1;
+                }
+                _ => {
+                    let remainder = core::str::from_utf8(&self.bytes[self.cursor..])
+                        .map_err(|_| JsonError::InvalidUtf8)?;
+                    let character = remainder.chars().next().ok_or(JsonError::UnexpectedEnd)?;
+                    output.push(character);
+                    self.cursor += character.len_utf8();
+                }
+            }
+            if output.len() > MAX_STRING_BYTES { return Err(JsonError::StringLimitExceeded); }
+        }
+    }
+
+    fn hex_quad(&mut self) -> Result<u16, JsonError> {
+        let mut value = 0_u16;
+        for _ in 0..4 {
+            let digit = self.peek().ok_or(JsonError::UnexpectedEnd)?;
+            self.cursor += 1;
+            let number = match digit {
+                b'0'..=b'9' => digit - b'0',
+                b'a'..=b'f' => digit - b'a' + 10,
+                b'A'..=b'F' => digit - b'A' + 10,
+                _ => return Err(JsonError::InvalidUnicode),
+            };
+            value = (value << 4) | number as u16;
+        }
+        Ok(value)
+    }
+
+    fn keyword(&mut self, keyword: &[u8]) -> Result<(), JsonError> {
+        let end = self.cursor.checked_add(keyword.len()).ok_or(JsonError::UnexpectedEnd)?;
+        if self.bytes.get(self.cursor..end) != Some(keyword) {
+            return Err(JsonError::UnexpectedToken);
+        }
+        self.cursor = end;
+        Ok(())
+    }
+
+    fn add_item(&mut self) -> Result<(), JsonError> {
+        self.items = self.items.checked_add(1).ok_or(JsonError::ItemLimitExceeded)?;
+        if self.items > MAX_CONTAINER_ITEMS { return Err(JsonError::ItemLimitExceeded); }
+        Ok(())
+    }
+
+    fn whitespace(&mut self) {
+        while self.peek().is_some_and(|b| matches!(b, b' ' | b'\n' | b'\r' | b'\t')) {
+            self.cursor += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> { self.bytes.get(self.cursor).copied() }
+
+    fn consume(&mut self, expected: u8) -> bool {
+        if self.peek() == Some(expected) { self.cursor += 1; true } else { false }
+    }
+
+    fn expect(&mut self, expected: u8) -> Result<(), JsonError> {
+        if self.consume(expected) { Ok(()) } else { Err(JsonError::UnexpectedToken) }
+    }
+}
+
+pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
+    if input.len() > MAX_METADATA_BYTES { return Err(JsonError::InputTooLarge); }
+    Parser::new(input).parse()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MinecraftVersionMetadata {
+    pub id: String,
+    pub main_class: String,
+    pub java_major_version: Option<u16>,
+    pub asset_index_id: Option<String>,
+    pub asset_index_download: Option<DownloadArtifact>,
+    pub client_download: Option<DownloadArtifact>,
+    pub library_downloads: Vec<DownloadArtifact>,
+    pub jvm_arguments: Vec<JsonValue>,
+    pub game_arguments: Vec<JsonValue>,
+    pub legacy_game_arguments: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetadataError {
+    InvalidJson(JsonError),
+    MissingField,
+    InvalidField,
+    InvalidSha1,
+    InvalidLegacyArguments(LegacyArgumentError),
+    TooManyLibraries,
+}
+
+fn required_string<'a>(value: &'a JsonValue, key: &str) -> Result<&'a str, MetadataError> {
+    value.get(key).and_then(JsonValue::as_str).filter(|text| !text.is_empty())
+        .ok_or(MetadataError::MissingField)
+}
+
+fn optional_download(
+    value: Option<&JsonValue>,
+    path: String,
+) -> Result<Option<DownloadArtifact>, MetadataError> {
+    let Some(value) = value else { return Ok(None); };
+    let url = required_string(value, "url")?.to_string();
+    let sha1 = required_string(value, "sha1")?;
+    let expected_sha1 = parse_sha1(sha1)?;
+    let expected_size = value.get("size").map(|size| {
+        size.as_u64().ok_or(MetadataError::InvalidField)
+    }).transpose()?;
+
+    Ok(Some(DownloadArtifact { relative_path: path, url, expected_size, expected_sha1 }))
+}
+
+pub fn parse_sha1(value: &str) -> Result<[u8; 20], MetadataError> {
+    if value.len() != 40 { return Err(MetadataError::InvalidSha1); }
+    let bytes = value.as_bytes();
+    let mut output = [0_u8; 20];
+    for index in 0..20 {
+        let high = hex_nibble(bytes[index * 2]).ok_or(MetadataError::InvalidSha1)?;
+        let low = hex_nibble(bytes[index * 2 + 1]).ok_or(MetadataError::InvalidSha1)?;
+        output[index] = (high << 4) | low;
+    }
+    Ok(output)
+}
+
+fn hex_nibble(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn argument_entries(value: Option<&JsonValue>) -> Result<Vec<JsonValue>, MetadataError> {
+    let Some(value) = value else { return Ok(Vec::new()); };
+    let entries = value.as_array().ok_or(MetadataError::InvalidField)?;
+    if entries.iter().any(|entry| {
+        !matches!(entry, JsonValue::String(_) | JsonValue::Object(_))
+    }) {
+        return Err(MetadataError::InvalidField);
+    }
+    Ok(entries.to_vec())
+}
+
+pub fn parse_version_metadata(input: &str) -> Result<MinecraftVersionMetadata, MetadataError> {
+    let root = parse_json(input).map_err(MetadataError::InvalidJson)?;
+    if !matches!(root, JsonValue::Object(_)) { return Err(MetadataError::InvalidField); }
+
+    let id = required_string(&root, "id")?.to_string();
+    let main_class = required_string(&root, "mainClass")?.to_string();
+
+    let java_major_version = root.get("javaVersion")
+        .map(|value| {
+            let major = value.get("majorVersion")
+                .and_then(JsonValue::as_u64)
+                .ok_or(MetadataError::InvalidField)?;
+            u16::try_from(major).map_err(|_| MetadataError::InvalidField)
+        }).transpose()?;
+
+    let asset_index_id = root.get("assetIndex")
+        .map(|value| required_string(value, "id").map(ToString::to_string))
+        .transpose()?;
+    let asset_index_download = if let Some(asset_id) = asset_index_id.as_ref() {
+        let path = format!("assets/indexes/{asset_id}.json");
+        optional_download(root.get("assetIndex"), path)?
+    } else {
+        None
+    };
+
+    let version_path = format!("versions/{id}/{id}.jar");
+    let client_download = optional_download(
+        root.get("downloads").and_then(|downloads| downloads.get("client")),
+        version_path,
+    )?;
+
+    let mut library_downloads = Vec::new();
+    if let Some(libraries) = root.get("libraries") {
+        let libraries = libraries.as_array().ok_or(MetadataError::InvalidField)?;
+        for library in libraries {
+            if let Some(artifact) = library.get("downloads").and_then(|downloads| downloads.get("artifact")) {
+                if library_downloads.len() >= 100_000 { return Err(MetadataError::TooManyLibraries); }
+                let path = required_string(artifact, "path")?.to_string();
+                let parsed = optional_download(Some(artifact), path)?.ok_or(MetadataError::InvalidField)?;
+                library_downloads.push(parsed);
+            }
+        }
+    }
+
+    let arguments = root.get("arguments");
+    let jvm_arguments = argument_entries(arguments.and_then(|value| value.get("jvm")))?;
+    let modern_game_arguments = arguments.and_then(|value| value.get("game"));
+    let game_arguments = argument_entries(modern_game_arguments)?;
+
+    let legacy_game_arguments = if modern_game_arguments.is_none() {
+        root.get("minecraftArguments").and_then(JsonValue::as_str)
+            .map(tokenize_legacy_game_arguments)
+            .transpose()
+            .map_err(MetadataError::InvalidLegacyArguments)?
+    } else {
+        None
+    };
+
+    Ok(MinecraftVersionMetadata {
+        id,
+        main_class,
+        java_major_version,
+        asset_index_id,
+        asset_index_download,
+        client_download,
+        library_downloads,
+        jvm_arguments,
+        game_arguments,
+        legacy_game_arguments,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHA1: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn parses_json_strings_surrogates_numbers_and_nested_containers() {
+        let value = parse_json(r#"{"name":"\uD83D\uDE80","n":25,"nested":[true,null,{"x":"ok"}]}"#).unwrap();
+        assert_eq!(value.get("name").and_then(JsonValue::as_str), Some("🚀"));
+        assert_eq!(value.get("n").and_then(JsonValue::as_u64), Some(25));
+        assert!(matches!(value.get("nested").and_then(JsonValue::as_array), Some(items) if items.len() == 3));
+    }
+
+    #[test]
+    fn rejects_invalid_json_and_duplicate_object_keys() {
+        assert_eq!(parse_json(r#"{"key":1,"key":2}"#), Err(JsonError::DuplicateKey));
+        assert_eq!(parse_json(r#"{"x":01}"#), Err(JsonError::InvalidNumber));
+        assert_eq!(parse_json(r#"{"x":"unterminated}"#), Err(JsonError::UnexpectedEnd));
+        assert_eq!(parse_json(r#"{"x":"\uD800"}"#), Err(JsonError::InvalidUnicode));
+    }
+
+    #[test]
+    fn parses_sha1_hex_into_fixed_length_digest() {
+        let digest = parse_sha1(SHA1).unwrap();
+        assert_eq!(digest[0], 0x01);
+        assert_eq!(digest[1], 0x23);
+        assert_eq!(digest[19], 0x67);
+        assert_eq!(parse_sha1("not-a-hash"), Err(MetadataError::InvalidSha1));
+    }
+
+    #[test]
+    fn parses_a_modern_version_manifest_and_download_targets() {
+        let json = format!(r#"{{
+            "id":"26.1",
+            "mainClass":"net.minecraft.client.main.Main",
+            "javaVersion":{{"majorVersion":25}},
+            "assetIndex":{{"id":"17","url":"https://resources.download.minecraft.net/index.json","sha1":"{SHA1}","size":50}},
+            "downloads":{{"client":{{"url":"https://piston-data.mojang.com/client.jar","sha1":"{SHA1}","size":1000}}}},
+            "arguments":{{
+                "jvm":["-XstartOnFirstThread"],
+                "game":["--username","\${auth_player_name}",{{"rules":[],"value":"--demo"}}]
+            }},
+            "libraries":[{{"downloads":{{"artifact":{{"path":"org/example/a.jar","url":"https://libraries.minecraft.net/a.jar","sha1":"{SHA1}","size":500}}}}}}]
+        }}"#);
+        let parsed = parse_version_metadata(&json).unwrap();
+        assert_eq!(parsed.id, "26.1");
+        assert_eq!(parsed.java_major_version, Some(25));
+        assert_eq!(parsed.asset_index_id.as_deref(), Some("17"));
+        assert_eq!(parsed.client_download.as_ref().unwrap().relative_path, "versions/26.1/26.1.jar");
+        assert_eq!(parsed.library_downloads.len(), 1);
+        assert_eq!(parsed.jvm_arguments.len(), 1);
+        assert_eq!(parsed.game_arguments.len(), 3);
+    }
+
+    #[test]
+    fn parses_legacy_minecraft_arguments() {
+        let json = r#"{
+            "id":"1.8.9",
+            "mainClass":"net.minecraft.client.main.Main",
+            "minecraftArguments":"--username Player --gameDir \\"save folder\\"",
+            "downloads":{"client":{"url":"https://launcher.mojang.com/client.jar","sha1":"0123456789abcdef0123456789abcdef01234567","size":9}}
+        }"#;
+        let parsed = parse_version_metadata(json).unwrap();
+        assert_eq!(parsed.legacy_game_arguments.unwrap(),
+            alloc::vec!["--username", "Player", "--gameDir", "save folder"]);
+    }
+
+    #[test]
+    fn rejects_non_object_or_missing_required_fields() {
+        assert_eq!(parse_version_metadata("[]"), Err(MetadataError::InvalidField));
+        assert_eq!(
+            parse_version_metadata(r#"{"id":"x"}"#),
+            Err(MetadataError::MissingField),
+        );
+    }
+
+    #[test]
+    fn preserves_conditional_argument_objects_for_platform_rule_evaluation() {
+        let json = r#"{
+            "id":"1.20.1",
+            "mainClass":"Main",
+            "arguments":{"game":[{"rules":[{"action":"allow","os":{"name":"linux"}}],"value":["--demo"]}]}
+        }"#;
+        let parsed = parse_version_metadata(json).unwrap();
+        assert!(matches!(parsed.game_arguments.first(), Some(JsonValue::Object(_))));
+    }
+}
