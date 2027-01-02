@@ -763,6 +763,35 @@ mod tests {
         assert_eq!(p.validate(), Err(ProfileError::InvalidPath));
     }
 
+    #[test]
+    fn sha1_matches_standard_empty_and_abc_vectors() {
+        assert_eq!(
+            sha1_digest(b""),
+            [
+                0xda,0x39,0xa3,0xee,0x5e,0x6b,0x4b,0x0d,0x32,0x55,
+                0xbf,0xef,0x95,0x60,0x18,0x90,0xaf,0xd8,0x07,0x09,
+            ],
+        );
+        assert_eq!(
+            sha1_digest(b"abc"),
+            [
+                0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,
+                0x25,0x71,0x78,0x50,0xc2,0x6c,0x9c,0xd0,0xd8,0x9d,
+            ],
+        );
+    }
+
+    #[test]
+    fn incremental_sha1_matches_single_buffer_hashing() {
+        let data = b"The quick brown fox jumps over the lazy dog";
+        let expected = sha1_digest(data);
+        let mut hasher = Sha1::new();
+        hasher.update(&data[..9]);
+        hasher.update(&data[9..27]);
+        hasher.update(&data[27..]);
+        assert_eq!(hasher.finalize(), expected);
+    }
+
     fn download(path: &str, url: &str) -> DownloadArtifact {
         DownloadArtifact {
             relative_path: path.into(),
