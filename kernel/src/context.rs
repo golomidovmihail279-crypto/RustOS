@@ -362,14 +362,26 @@ pub fn run_cooperative_scheduler(
             return Err(ContextError::SchedulerFailed);
         }
 
-        Ok(SchedulerReport {
+        let report = SchedulerReport {
             dispatches,
             tasks_completed,
             first_task_runs: first.run_count,
             second_task_runs: second.run_count,
             first_task_steps: first_steps,
             second_task_steps: second_steps,
-        })
+        };
+
+        scheduler
+            .reap(first_id)
+            .map_err(|_| ContextError::SchedulerFailed)?;
+        scheduler
+            .reap(second_id)
+            .map_err(|_| ContextError::SchedulerFailed)?;
+        if scheduler.occupied_count() != 0 || scheduler.current().is_some() {
+            return Err(ContextError::SchedulerFailed);
+        }
+
+        Ok(report)
     })();
 
     SCHEDULER_MAIN_CONTEXT.store(ptr::null_mut(), Ordering::Release);
