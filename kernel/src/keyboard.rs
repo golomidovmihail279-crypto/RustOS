@@ -154,7 +154,12 @@ pub fn write_key_event(
     }
 
     match event.key {
-        Key::Character(character) => output.write_char(character),
+        Key::Character(character) => {
+            output.write_str("RUSTOS_KEY_EVENT=")?;
+            output.write_char(character)?;
+            output.write_str("\r\n")?;
+            output.write_char(character)
+        },
         Key::Enter => output.write_str("\r\n"),
         Key::Backspace => output.write_str("\x08 \x08"),
         Key::Tab => output.write_str("    "),
