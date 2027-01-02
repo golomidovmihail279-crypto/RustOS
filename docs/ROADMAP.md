@@ -38,6 +38,8 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Define a versioned private Raster syscall ABI with typed IDs, fixed 88-byte/16-byte C-layout frame/return records, explicit reserved fields, CPL3/IOPL validation, allocation-free dispatch, and a distinct non-returning thread-exit disposition with unit tests
 - [ ] Add a register-preserving kernel entry stub that captures GPRs, builds the Raster syscall frame, invokes the dispatcher, and restores return registers
 - [ ] Connect syscall service callbacks to real process/thread/object tables, capabilities, and user-memory copy helpers
+- [x] Add an x86_64 cooperative kernel context-switch primitive that saves/restores callee-saved registers and RSP; verify repeated stack yields, canary integrity, and unmapped guards in the opt-in QEMU smoke test
+- [ ] Connect context switching to the round-robin task scheduler with owned task stacks, exit/reap trampolines, and pre-emption policy
 - [ ] Generalize the one-off ring-3 probe into reusable process/thread entry contexts and per-thread kernel-stack/RSP0 switching
 - [ ] Add per-process address-space ownership/lifetime, SMP-safe page-table synchronization, and strict syscall validation
 - [ ] Audit every unsafe block and low-level CPU instruction; document its invariants
