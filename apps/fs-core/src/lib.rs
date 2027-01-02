@@ -73,6 +73,14 @@ pub struct FileReplaceReport {
     pub cleanup_complete: bool,
 }
 
+/// Result of deleting a FAT32 file after removing its directory entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileDeleteReport {
+    pub short_name: [u8; 11],
+    pub reclaimed_clusters: usize,
+    pub cleanup_complete: bool,
+}
+
 enum ClusterLink { End, Next(u32) }
 
 pub struct Fat32<'a, D: BlockDevice> {
@@ -231,6 +239,112 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
         };
 
         self.read_directory_entries(start_cluster, output)
+    }
+
+    /// Deletes an existing FAT32 8.3 file from an existing directory.
+    ///
+    /// The complete old cluster chain is validated and collected before any
+    /// writes. The directory entry is marked deleted first; only after that
+    /// commit point are the old FAT entries released. If cleanup is interrupted,
+    /// the file remains deleted and unreclaimed clusters are leaked rather than
+    /// reused unsafely.
+    ///
+    /// Directories and read-only files are rejected. LFN records are not
+    /// managed by this implementation.
+    pub fn delete_file(
+        &mut self,
+        path: &str,
+        old_cluster_scratch: &mut [u32],
+    ) -> Result<FileDeleteReport, FsError> {
+        let clean_path = path.trim_matches(|character| character == '/' || character == '\\');
+        if clean_path.is_empty() {
+            return Err(FsError::InvalidPath);
+        }
+
+        let separator = clean_path.rfind(|character| character == '/' || character == '\\');
+        let (parent_path, file_name) = match separator {
+            Some(index) => (&clean_path[..index], &clean_path[index + 1..]),
+            None => ("", clean_path),
+        };
+        if file_name.is_empty() {
+            return Err(FsError::InvalidPath);
+        }
+
+        let short_name = encode_short_name(file_name)?;
+        let parent_cluster = if parent_path.is_empty() {
+            self.root_cluster
+        } else {
+            let parent = self.lookup(parent_path)?;
+            if !parent.is_directory() {
+                return Err(FsError::NotDirectory);
+            }
+            self.validate_cluster(parent.first_cluster)?;
+            parent.first_cluster
+        };
+
+        let Some((directory_lba, directory_offset, existing)) =
+            self.find_directory_entry_location(parent_cluster, &short_name)?
+        else {
+            return Err(FsError::NotFound);
+        };
+
+        if existing.is_directory() {
+            return Err(FsError::IsDirectory);
+        }
+        if existing.is_read_only() {
+            return Err(FsError::ReadOnly);
+        }
+        if existing.first_cluster == 0 && existing.size != 0 {
+            return Err(FsError::InvalidCluster);
+        }
+
+        let old_cluster_count = if existing.first_cluster == 0 {
+            0
+        } else {
+            self.collect_cluster_chain(
+                existing.first_cluster,
+                old_cluster_scratch,
+            )?
+        };
+
+        let cluster_size = usize::from(self.sectors_per_cluster)
+            .checked_mul(SECTOR_SIZE)
+            .ok_or(FsError::InvalidClusterSize)?;
+        let clusters_required = if existing.size == 0 {
+            0
+        } else {
+            (existing.size as usize)
+                .checked_add(cluster_size - 1)
+                .ok_or(FsError::FileTooLarge)?
+                / cluster_size
+        };
+        if old_cluster_count < clusters_required {
+            return Err(FsError::PrematureEndOfChain);
+        }
+
+        self.invalidate_fs_info_hints()?;
+        self.mark_directory_entry_deleted(
+            directory_lba,
+            directory_offset,
+            &short_name,
+        )?;
+
+        let mut reclaimed_clusters = 0usize;
+        let mut cleanup_complete = true;
+        for old_cluster in old_cluster_scratch[..old_cluster_count].iter().copied() {
+            if self.write_fat_entry(old_cluster, 0).is_ok() {
+                reclaimed_clusters += 1;
+            } else {
+                cleanup_complete = false;
+                break;
+            }
+        }
+
+        Ok(FileDeleteReport {
+            short_name,
+            reclaimed_clusters,
+            cleanup_complete,
+        })
     }
 
     /// Replaces an existing FAT32 8.3 file with copy-on-write allocation.
@@ -701,6 +815,34 @@ impl<'a, D: BlockDevice> Fat32<'a, D> {
                 ClusterLink::Next(next) => cluster = next,
             }
         }
+    }
+
+    fn mark_directory_entry_deleted(
+        &mut self,
+        lba: u64,
+        offset: usize,
+        expected_name: &[u8; 11],
+    ) -> Result<(), FsError> {
+        if offset % 32 != 0 || offset + 32 > SECTOR_SIZE {
+            return Err(FsError::InvalidVolume);
+        }
+
+        let mut sector = [0_u8; SECTOR_SIZE];
+        self.read_volume_sector(lba, &mut sector)?;
+        let entry = &mut sector[offset..offset + 32];
+        if entry[0] == 0 || entry[0] == 0xE5 || &entry[..11] != expected_name {
+            return Err(FsError::NotFound);
+        }
+        if entry[11] & 0x10 != 0 {
+            return Err(FsError::IsDirectory);
+        }
+        if entry[11] & 0x01 != 0 {
+            return Err(FsError::ReadOnly);
+        }
+
+        // FAT's 0xE5 first byte is the single-entry deletion marker.
+        entry[0] = 0xE5;
+        self.write_volume_sector(lba, &sector)
     }
 
     fn update_directory_entry(
@@ -1340,6 +1482,53 @@ mod tests {
         assert_eq!(read_u32(&primary, 20).unwrap() & 0x0FFF_FFFF, 0x0FFF_FFFF);
         assert_eq!(read_u32(&secondary, 16).unwrap() & 0x0FFF_FFFF, 5);
         assert_eq!(read_u32(&secondary, 20).unwrap() & 0x0FFF_FFFF, 0x0FFF_FFFF);
+    }
+
+    #[test]
+    fn deletes_a_file_then_reclaims_its_cluster_chain() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"delete me");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut old_scratch = [0_u32; 4];
+
+        let report = fs.delete_file("HELLO.TXT", &mut old_scratch).unwrap();
+        assert_eq!(report.short_name, *b"HELLO   TXT");
+        assert_eq!(report.reclaimed_clusters, 1);
+        assert!(report.cleanup_complete);
+        assert_eq!(old_scratch[0], 3);
+        assert_eq!(fs.read_file("HELLO.TXT", &mut [0_u8; 64]), Err(FsError::NotFound));
+        assert_eq!(fs.read_fat_entry(3), Ok(0));
+    }
+
+    #[test]
+    fn deletes_an_empty_file_without_freeing_clusters() {
+        let mut disk = FakeDisk::new();
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut create_scratch = [];
+        fs.create_file("EMPTY.TXT", b"", &mut create_scratch).unwrap();
+
+        let mut delete_scratch = [];
+        let report = fs.delete_file("EMPTY.TXT", &mut delete_scratch).unwrap();
+        assert_eq!(report.reclaimed_clusters, 0);
+        assert!(report.cleanup_complete);
+        assert_eq!(fs.read_file("EMPTY.TXT", &mut [0_u8; 1]), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn insufficient_delete_scratch_preserves_the_original_file() {
+        let mut disk = FakeDisk::new();
+        disk.add_file(2, 0, &HELLO, 3, b"keep original bytes");
+        let mut fs = Fat32::mount(&mut disk, 0, 70_000).unwrap();
+        let mut scratch = [];
+
+        assert_eq!(
+            fs.delete_file("HELLO.TXT", &mut scratch),
+            Err(FsError::BufferTooSmall)
+        );
+        let mut readback = [0_u8; 64];
+        let length = fs.read_file("HELLO.TXT", &mut readback).unwrap();
+        assert_eq!(&readback[..length], b"keep original bytes");
+        assert_eq!(fs.read_fat_entry(3), Ok(0x0FFF_FFFF));
     }
 
     #[test]
