@@ -34,6 +34,7 @@ const GPU_MARKER_PREFIX: &str = "RUSTOS_GPU_READY count=";
 const ATA_MARKER_PREFIX: &str = "RUSTOS_ATA_READY devices=";
 const FAT32_READ_MARKER: &str = "RUSTOS_FAT32_READ_READY";
 const DESKTOP_MARKER: &str = "RUSTOS_DESKTOP_READY";
+const KEY_EVENT_MARKER: &str = "RUSTOS_KEY_EVENT=a";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
 
 
@@ -135,8 +136,74 @@ fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
+
+#[cfg(unix)]
+struct MonitorFixture {
+    path: PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for MonitorFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(unix)]
+fn create_monitor_fixture() -> MonitorFixture {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    MonitorFixture {
+        path: std::env::temp_dir().join(format!(
+            "rustos-qemu-monitor-{}-{nonce}.sock",
+            std::process::id()
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn inject_test_key(path: &PathBuf) -> Result<(), String> {
+    use std::os::unix::net::UnixStream;
+
+    let started = Instant::now();
+    let mut socket = loop {
+        match UnixStream::connect(path) {
+            Ok(socket) => break socket,
+            Err(error) if started.elapsed() < Duration::from_secs(3) => {
+                let _ = error;
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                return Err(format!("QEMU monitor connection failed: {error}"));
+            }
+        }
+    };
+
+    socket
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .map_err(|error| format!("QEMU monitor timeout setup failed: {error}"))?;
+    socket
+        .write_all(b"sendkey a\n")
+        .map_err(|error| format!("QEMU key injection failed: {error}"))?;
+    socket
+        .flush()
+        .map_err(|error| format!("QEMU monitor flush failed: {error}"))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn inject_test_key(_path: &PathBuf) -> Result<(), String> {
+    Err("QEMU monitor socket injection is only enabled on Unix hosts".to_string())
+}
+
 fn main() -> ExitCode {
     let image = env!("RUSTOS_BIOS_IMAGE");
+#[cfg(unix)]
+    let monitor_fixture = create_monitor_fixture();
     let storage_fixture = match create_storage_fixture() {
         Ok(fixture) => fixture,
         Err(error) => {
@@ -144,7 +211,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut child = match Command::new("qemu-system-x86_64")
+    let mut command = Command::new("qemu-system-x86_64");
+    command
         .arg("-machine")
         .arg("pc")
         // Model the older Conroe/Merom-era Core 2 platform instead of QEMU's
@@ -164,9 +232,20 @@ fn main() -> ExitCode {
         .arg("stdio")
         .arg("-display")
         .arg("none")
+        .arg("-no-reboot");
+
+    #[cfg(unix)]
+    command
         .arg("-monitor")
-        .arg("none")
-        .arg("-no-reboot")
+        .arg(format!(
+            "unix:{},server=on,wait=off",
+            monitor_fixture.path.display()
+        ));
+
+    #[cfg(not(unix))]
+    command.arg("-monitor").arg("none");
+
+    let mut child = match command
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -234,6 +313,8 @@ fn main() -> ExitCode {
     let mut desktop_ready = false;
     let mut ata_ready = false;
     let mut fat32_read_ready = false;
+    let mut keyboard_test_sent = false;
+    let mut keyboard_event_ready = false;
 
     while started.elapsed() < BOOT_TIMEOUT {
         let remaining = BOOT_TIMEOUT.saturating_sub(started.elapsed());
@@ -374,6 +455,28 @@ fn main() -> ExitCode {
                 if line.contains(DESKTOP_MARKER) {
                     desktop_ready = true;
                 }
+                if line.contains(KEY_EVENT_MARKER) {
+                    keyboard_event_ready = true;
+                }
+                if desktop_ready && !keyboard_test_sent {
+                    #[cfg(unix)]
+                    {
+                        match inject_test_key(&monitor_fixture.path) {
+                            Ok(()) => {
+                                println!("Injected PS/2 test key through the QEMU monitor.");
+                                keyboard_test_sent = true;
+                            }
+                            Err(error) => {
+                                eprintln!("{error}");
+                                break;
+                            }
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        keyboard_test_sent = true;
+                    }
+                }
                 if let Some(count) = line.strip_prefix(PCI_MARKER_PREFIX) {
                     pci_ready = count.trim().parse::<usize>().is_ok_and(|value| value > 0);
                 }
@@ -453,12 +556,13 @@ fn main() -> ExitCode {
         && desktop_ready
         && ata_ready
         && fat32_read_ready
+        && (!cfg!(unix) || (keyboard_test_sent && keyboard_event_ready))
     {
-        println!("RustOS QEMU boot, ATA PIO primary-channel detection, read-only FAT32 file read, keyboard, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
+        println!("RustOS QEMU boot, PS/2 keyboard end-to-end input, ATA PIO primary-channel detection, read-only FAT32 file read, expandable heap, physical frame map, page mapping, kernel VM, framebuffer console and fixed-capacity shell, Core 2 Duo-compatible CPU profile, CPU inventory, exception diagnostics, CPU memory protections, guarded stacks, capability policy, isolated CR3 root, bounded user-buffer validation, per-page user permission checks, private user-page access, PIT interrupt, PCI inventory, PCI graphics-adapter inventory, guarded kernel stack context switches, ring-3 GDT selectors, TSS RSP0 stack, user RX/RW-NX mappings, Ring-3 INT 0x80 gate return, and final INT3 privilege transition: PASSED");
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}, ATA devices: {}, FAT32 test read: {}).",
+            "RustOS QEMU test incomplete after {} seconds (kernel: {}, PS/2: {}, heap: {}, heap growth: {}, frame map: {}, paging: {}, kernel VM: {}, security marker: {}, console marker: {}, shell marker: {}, console report: {}, console available: {}, exception diagnostics marker: {}, CPU marker: {}, CPU baseline: {}, Core 2 optional features: {}, NX/WP: {}, double-fault IST marker: {}, IST configuration: {}, kernel stack marker: {}, stack configuration: {}, context switch: {}, address-space marker: {}, address-space configuration: {}, user-range marker: {}, user-range configuration: {}, user-page-access marker: {}, user-page-access configuration: {}, ring-3 probe mapping: {}, syscall gate return: {}, ring-3 trap: {}, timer IRQ: {}, PCI inventory: {}, GPU inventory: {}, framebuffer desktop: {}, ATA devices: {}, FAT32 test read: {}, key injected: {}, key event: {}).",
             BOOT_TIMEOUT.as_secs(),
             kernel_ready,
             keyboard_ready,
@@ -496,7 +600,9 @@ fn main() -> ExitCode {
             gpu_ready,
             desktop_ready,
             ata_ready,
-            fat32_read_ready
+            fat32_read_ready,
+            keyboard_test_sent,
+            keyboard_event_ready
         );
         ExitCode::FAILURE
     }
