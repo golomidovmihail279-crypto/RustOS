@@ -847,7 +847,7 @@ fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, FsError> {
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use super::{BlockDevice, BlockIoError, Fat32, FsError, SECTOR_SIZE};
+    use super::{read_u16, read_u32, BlockDevice, BlockIoError, Fat32, FsError, SECTOR_SIZE};
     use std::vec::Vec;
 
     struct FakeDisk { sectors: Vec<(u64, [u8; SECTOR_SIZE])>, count: u64 }
