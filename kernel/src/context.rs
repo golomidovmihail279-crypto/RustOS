@@ -203,6 +203,7 @@ pub struct TimerPreemptionReport {
     pub second_task_runs: u64,
     pub first_task_progress: u64,
     pub second_task_progress: u64,
+    pub stack_checks: u64,
 }
 
 struct TimerPreemptionState {
@@ -210,9 +211,12 @@ struct TimerPreemptionState {
     main: Context,
     workers: [Context; TIMER_PREEMPTION_TASKS],
     task_ids: [TaskId; TIMER_PREEMPTION_TASKS],
+    task_stacks: [*const KernelStack; TIMER_PREEMPTION_TASKS],
+    physical_memory_offset: u64,
     done: [AtomicBool; TIMER_PREEMPTION_TASKS],
     progress: [AtomicU64; TIMER_PREEMPTION_TASKS],
     task_switches: AtomicU64,
+    stack_checks: AtomicU64,
     tasks_completed: u64,
     start_tick: u64,
     finished: bool,
@@ -530,9 +534,12 @@ pub fn run_timer_preemption_test(
             main: Context::empty(),
             workers,
             task_ids: [first_id, second_id],
+            task_stacks: [first_stack as *const KernelStack, second_stack as *const KernelStack],
+            physical_memory_offset,
             done: [AtomicBool::new(false), AtomicBool::new(false)],
             progress: [AtomicU64::new(0), AtomicU64::new(0)],
             task_switches: AtomicU64::new(0),
+            stack_checks: AtomicU64::new(0),
             tasks_completed: 0,
             start_tick: crate::interrupts::ticks(),
             finished: false,
@@ -583,6 +590,7 @@ pub fn run_timer_preemption_test(
         let first_progress = state.progress[0].load(Ordering::Acquire);
         let second_progress = state.progress[1].load(Ordering::Acquire);
         let switches = state.task_switches.load(Ordering::Acquire);
+        let stack_checks = state.stack_checks.load(Ordering::Acquire);
         let elapsed = crate::interrupts::ticks().saturating_sub(state.start_tick);
 
         if first.state != TaskState::Exited
@@ -592,6 +600,7 @@ pub fn run_timer_preemption_test(
             || first_progress == 0
             || second_progress == 0
             || switches < 8
+            || stack_checks < TIMER_PREEMPTION_DURATION_TICKS
             || elapsed < TIMER_PREEMPTION_DURATION_TICKS
         {
             return Err(ContextError::SchedulerFailed);
@@ -605,6 +614,7 @@ pub fn run_timer_preemption_test(
             second_task_runs: second.run_count,
             first_task_progress: first_progress,
             second_task_progress: second_progress,
+            stack_checks,
         };
 
         state.scheduler
@@ -661,6 +671,31 @@ pub fn on_timer_interrupt() {
             state.failed = true;
             return;
         };
+
+        // Validate every task stack at each timer scheduling point, not just
+        // once after the test. This catches canary damage and mapped guard pages
+        // before any task context is resumed.
+        let mut stacks_valid = true;
+        for stack_pointer in state.task_stacks {
+            if stack_pointer.is_null()
+                || !(*stack_pointer).canary_intact()
+                || !(*stack_pointer).guards_unmapped(state.physical_memory_offset)
+            {
+                stacks_valid = false;
+                break;
+            }
+        }
+        state.stack_checks.fetch_add(1, Ordering::Relaxed);
+
+        if !stacks_valid {
+            state.failed = true;
+            state.finished = true;
+            return Some((
+                ptr::addr_of_mut!(state.workers[current_index]),
+                ptr::addr_of!(state.main),
+                true,
+            ));
+        }
 
         if state.done[current_index].load(Ordering::Acquire) {
             if state.scheduler.exit_current().is_err() {
