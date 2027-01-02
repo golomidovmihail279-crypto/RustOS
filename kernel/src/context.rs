@@ -550,8 +550,14 @@ pub fn run_timer_preemption_test(
         let state_pointer = ptr::addr_of_mut!(state);
         TIMER_PREEMPTION_STATE.store(state_pointer, Ordering::Release);
 
-        let main_pointer = ptr::addr_of_mut!((*state_pointer).main);
-        let first_worker_pointer = ptr::addr_of!((*state_pointer).workers[0]);
+        // SAFETY: state_pointer points to the live local state created above;
+        // the object stays in this suspended stack frame until both tasks exit.
+        let (main_pointer, first_worker_pointer) = unsafe {
+            (
+                ptr::addr_of_mut!((*state_pointer).main),
+                ptr::addr_of!((*state_pointer).workers[0]),
+            )
+        };
 
         // SAFETY: the state and both contexts remain on this suspended boot
         // stack; the timer handler is the only code that mutates the scheduler.
