@@ -43,6 +43,8 @@ use uart_16550::{Config, Uart16550Tty};
 const ATA_WRITE_TEST_BEFORE: &[u8] = b"RUSTOS-ATA-WRITE-TEST-V1";
 #[cfg(feature = "ring3-smoke")]
 const ATA_WRITE_TEST_AFTER: &[u8] = b"RUSTOS-ATA-WRITE-OK-V1";
+#[cfg(feature = "ring3-smoke")]
+const FAT32_CREATE_TEST_CONTENT: &[u8] = b"RustOS FAT32 create-file test\n";
 
 static BOOTLOADER_CONFIG: BootloaderConfig = {
     let mut config = BootloaderConfig::new_default();
@@ -797,12 +799,67 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
     };
 
+    // Continue on the exact same temporary QEMU disk only after its unique
+    // raw-sector sentinel has been written, flushed and read back successfully.
+    // The FAT32 writer must create a visible root entry whose contents read back.
+    #[cfg(feature = "ring3-smoke")]
+    let fat32_create_probe_ok = if ata_write_probe_ok {
+        match ata_disks.get_mut(1).and_then(Option::as_mut) {
+            Some(disk) => {
+                let mut cluster_scratch = [0_u32; 8];
+                match ata::create_fat32_file(
+                    disk,
+                    "QEMU.TXT",
+                    FAT32_CREATE_TEST_CONTENT,
+                    &mut cluster_scratch,
+                ) {
+                    Ok(created) => {
+                        let mut readback = [0_u8; 64];
+                        let content_ok = ata::read_fat32_file(
+                            disk,
+                            "QEMU.TXT",
+                            &mut readback,
+                        )
+                        .is_ok_and(|length| {
+                            &readback[..length] == FAT32_CREATE_TEST_CONTENT
+                        });
+
+                        let mut entries = [DirectoryEntry::empty(); 8];
+                        let directory_ok = ata::list_fat32_directory(
+                            disk,
+                            "/",
+                            &mut entries,
+                        )
+                        .is_ok_and(|count| {
+                            entries[..count].iter().any(|entry| {
+                                entry.short_name() == created.short_name()
+                                    && entry.size == FAT32_CREATE_TEST_CONTENT.len() as u32
+                            })
+                        });
+
+                        content_ok && directory_ok
+                    }
+                    Err(_) => false,
+                }
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+
     if let Some(output) = uart.as_mut() {
         #[cfg(feature = "ring3-smoke")]
         let _ = writeln!(
             output,
             "RUSTOS_ATA_WRITE_READY sector_write_flush_readback={}",
             ata_write_probe_ok
+        );
+        #[cfg(feature = "ring3-smoke")]
+        let _ = writeln!(
+            output,
+            "RUSTOS_FAT32_CREATE_READY file_readback={}",
+            fat32_create_probe_ok
         );
         let _ = writeln!(output);
         let _ = writeln!(output, "================================");

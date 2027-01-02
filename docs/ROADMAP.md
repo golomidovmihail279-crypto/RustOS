@@ -91,6 +91,9 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Read-only ATA PIO driver for primary IDE master/slave devices with bounded polling and LBA28 validation
 - [x] Add bounded single-sector ATA PIO writes when IDENTIFY confirms FLUSH CACHE support; QEMU verifies write, flush and readback only on a sentinel-marked scratch sector
 - [x] QEMU end-to-end test that discovers an MBR primary FAT32 partition at LBA 2048, reads an exact file, and enumerates its root-directory entry
+- [x] Add FAT32 create-only 8.3 file support in existing directories with bounded free-cluster preflight, FAT mirroring/active-FAT handling, FSInfo hint invalidation, data/FAT-before-directory commit ordering and unit tests
+- [x] Verify ATA-backed FAT32 file creation, readback and directory enumeration in QEMU using only the dedicated sentinel-marked temporary disk
+- [ ] Add directory growth, file replacement/deletion, LFN, crash recovery and journaling before exposing general filesystem writes
 - [x] Primary MBR FAT32 partition probing and FAT32 superfloppy detection
 - [ ] Secondary IDE channels, AHCI, NVMe, SATA-native mode, GPT and extended partition support
 - [ ] FAT long-file-name support and broader filesystem validation

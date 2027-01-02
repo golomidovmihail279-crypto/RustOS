@@ -354,6 +354,21 @@ pub fn list_fat32_directory<D: BlockDevice>(
     filesystem.list_directory(path, output)
 }
 
+/// Creates a new FAT32 8.3 file in an existing directory on this disk.
+///
+/// The caller controls the maximum allocation through the scratch cluster slice.
+/// This remains a create-only operation: existing files are not replaced.
+pub fn create_fat32_file<D: BlockDevice>(
+    device: &mut D,
+    path: &str,
+    input: &[u8],
+    cluster_scratch: &mut [u32],
+) -> Result<DirectoryEntry, FsError> {
+    let (partition_start, partition_sectors) = find_fat32_volume(device)?;
+    let mut filesystem = Fat32::mount(device, partition_start, partition_sectors)?;
+    filesystem.create_file(path, input, cluster_scratch)
+}
+
 /// Compatibility helper retained for the QEMU storage smoke test.
 pub fn read_rustos_txt<D: BlockDevice>(
     device: &mut D,
