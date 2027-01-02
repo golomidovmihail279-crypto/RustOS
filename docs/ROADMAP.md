@@ -35,7 +35,9 @@ RustOS is an experimental operating system with all first-party system and appli
 - [x] Add a no_std user-buffer range validator with process bounds, null/zero-length rejection, overflow checks, and kernel-range exclusion
 - [x] Add page-by-page effective page-table permission checks, including upper-level restrictions and huge-page mappings
 - [x] Add interrupt-serialized, SMAP-aware copy_from_user/copy_to_user helpers with QEMU positive and negative probes (single-CPU only)
-- [ ] Generalize the one-off ring-3 probe into reusable process/thread entry contexts, per-thread kernel stacks and RSP0 switching, and a minimal validated syscall entry/return path
+- [x] Add an x86_64 cooperative kernel context-switch primitive that saves/restores callee-saved registers and RSP; verify repeated stack yields, canary integrity, and unmapped guards in the opt-in QEMU smoke test
+- [ ] Connect context switching to the round-robin task scheduler with owned task stacks, exit/reap trampolines, and pre-emption policy
+- [ ] Generalize the one-off ring-3 probe into reusable user process/thread entry contexts, per-thread kernel stacks and RSP0 switching, and a minimal validated syscall entry/return path
 - [ ] Add per-process address-space ownership/lifetime, SMP-safe page-table synchronization, and strict syscall validation
 - [ ] Audit every unsafe block and low-level CPU instruction; document its invariants
 - [ ] Add fuzzing for parsers, filesystem metadata, image loader, and system-call input
