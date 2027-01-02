@@ -715,11 +715,12 @@ impl ThreadBootstrap {
     /// entry; the caller must reserve the 32-byte shadow/home area above it.
     /// IF and IOPL are cleared so user code cannot enable interrupts or gain
     /// direct port-I/O privileges.
-    pub fn initial_x64_context(
+    pub fn initial_x64_context<const N: usize>(
         self,
         user_code_selector: u16,
         user_data_selector: u16,
         return_address: u64,
+        address_space: &AddressSpace<N>,
     ) -> Result<X64UserContext, UserContextError> {
         if user_code_selector & 3 != 3
             || user_data_selector & 3 != 3
@@ -727,7 +728,10 @@ impl ThreadBootstrap {
         {
             return Err(UserContextError::InvalidSelectors);
         }
-        if return_address < USER_ADDRESS_MIN || return_address >= USER_ADDRESS_MAX {
+        if return_address < USER_ADDRESS_MIN
+            || return_address >= USER_ADDRESS_MAX
+            || !address_space.permits(return_address, MemoryAccess::Execute)
+        {
             return Err(UserContextError::InvalidReturnAddress);
         }
         if self.stack_top & 0xF != 0 {
@@ -1237,7 +1241,7 @@ mod tests {
             &address_space,
         ).unwrap();
         let bootstrap = threads.get(id).unwrap().bootstrap();
-        let context = bootstrap.initial_x64_context(0x1B, 0x23, 0x401800).unwrap();
+        let context = bootstrap.initial_x64_context(0x1B, 0x23, 0x401800, &address_space).unwrap();
 
         assert_eq!(context.rip, 0x401000);
         assert_eq!(context.rcx, 0x1122_3344_5566_7788);
@@ -1261,11 +1265,11 @@ mod tests {
         let bootstrap = threads.get(id).unwrap().bootstrap();
 
         assert_eq!(
-            bootstrap.initial_x64_context(0x18, 0x23, 0x401800),
+            bootstrap.initial_x64_context(0x18, 0x23, 0x401800, &address_space),
             Err(UserContextError::InvalidSelectors)
         );
         assert_eq!(
-            bootstrap.initial_x64_context(0x1B, 0x23, 0x80),
+            bootstrap.initial_x64_context(0x1B, 0x23, 0x80, &address_space),
             Err(UserContextError::InvalidReturnAddress)
         );
     }
