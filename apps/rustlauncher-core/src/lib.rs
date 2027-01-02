@@ -3,6 +3,7 @@
 extern crate alloc;
 
 pub mod metadata;
+pub mod install;
 
 use alloc::{format, string::{String, ToString}, vec::Vec};
 
